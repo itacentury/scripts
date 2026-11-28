@@ -21,8 +21,14 @@
 #
 # Example:
 #   KEEP_LANGS="ger deu eng" ./reduce_subtitles.sh /media/tv /media/backup_tv
+#
+# Requires: bash >= 4.4, GNU coreutils, ffmpeg/ffprobe.
 
 set -euo pipefail
+
+# 4.4+: associative arrays, ${x,,} and empty "${arr[@]}" under set -u.
+(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )) \
+  || { echo "Error: bash >= 4.4 required." >&2; exit 1; }
 
 KEEP_LANGS="${KEEP_LANGS:-ger deu de eng en}"
 DRY_RUN="${DRY_RUN:-0}"
