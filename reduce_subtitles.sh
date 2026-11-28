@@ -159,15 +159,34 @@ has_free_space() {
 }
 
 # Prints "<video> <audio> <subtitle> <duration|NA>" for a file.
+# Duration is the longest video/audio track (container duration as fallback): a dropped
+# subtitle track with cues past the video end would otherwise extend the container duration.
 probe_summary() {
-  ffprobe -v error -show_entries stream=codec_type:format=duration \
-          -of default=nw=1:nk=1 "$1" </dev/null \
-    | awk '/^video$/{v++} /^audio$/{a++} /^subtitle$/{s++} /^[0-9.]+$/{d=$0}
-           END{printf "%d %d %d %s\n", v, a, s, (d == "" ? "NA" : d)}'
+  ffprobe -v error \
+          -show_entries stream=codec_type,duration:stream_tags=DURATION:format=duration \
+          -of default "$1" </dev/null \
+    | awk -F= '
+        /^\[STREAM\]/ { sec = "s"; t = "" }
+        /^\[FORMAT\]/ { sec = "f" }
+        sec == "s" && $1 == "codec_type" {
+          t = $2
+          if (t == "video") v++; else if (t == "audio") a++; else if (t == "subtitle") s++
+        }
+        sec == "s" && (t == "video" || t == "audio") {
+          x = ""
+          if ($1 == "duration" && $2 ~ /^[0-9.]+$/) x = $2
+          if ($1 == "TAG:DURATION" && split($2, p, ":") == 3) x = p[1] * 3600 + p[2] * 60 + p[3]
+          if (x != "" && x + 0 > m) m = x + 0
+        }
+        sec == "f" && $1 == "duration" && $2 ~ /^[0-9.]+$/ { fd = $2 }
+        END {
+          d = (m > 0 ? m : fd)
+          printf "%d %d %d %s\n", v, a, s, (d == "" ? "NA" : d)
+        }'
 }
 
 # Checks the remuxed file $2 against the original $1: same video/audio track counts,
-# exactly $3 subtitle tracks, and about the same duration.
+# exactly $3 subtitle tracks, and about the same video/audio duration.
 verify_output() {
   local sv sa ss sd ov oa os od
   read -r sv sa ss sd < <(probe_summary "$1")
