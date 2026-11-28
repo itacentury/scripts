@@ -65,8 +65,9 @@ trap 'echo; echo "Aborted." >&2; exit 130' INT TERM
 backup_copy() {
   ln -- "$1" "$2" 2>/dev/null && return 0
   part="$2.part"
-  cp -p -- "$1" "$part" && mv -f -- "$part" "$2" || return 1
-  part=""
+  # ln instead of mv: fails atomically if the target exists, so a backup is never overwritten.
+  cp -p -- "$1" "$part" && ln -- "$part" "$2" || return 1
+  rm -f -- "$part"; part=""
 }
 
 # Max allowed duration difference (seconds) between original and new file.
@@ -132,6 +133,14 @@ while IFS= read -r -d '' f; do
     continue
   fi
 
+  # Never overwrite an earlier backup (e.g. same name, re-downloaded file).
+  dest="$BACKUP/$rel"
+  if [[ -e "$dest" ]]; then
+    echo "FAIL  $rel  (backup already exists: $dest)" >&2
+    failed=$((failed + 1))
+    continue
+  fi
+
   if [[ "$DRY_RUN" == "1" ]]; then
     echo "WOULD $rel  ($total -> $keep subtitle tracks)"
     processed=$((processed + 1))
@@ -149,7 +158,6 @@ while IFS= read -r -d '' f; do
   # so the library path always holds either the old or the new file.
   # Inside the if-chain set -e is suspended: any failing step lands in FAIL.
   tmp="$f.tmp"
-  dest="$BACKUP/$rel"
   if ffmpeg -nostdin -hide_banner -v error -y -i "$f" "${map_args[@]}" \
         -c copy "${fmt[@]}" "$tmp" && [[ -s "$tmp" ]] \
      && verify_output "$f" "$tmp" "$keep" \
