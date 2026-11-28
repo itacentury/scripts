@@ -16,18 +16,22 @@
 # Originals are moved to a backup directory (keeping the folder structure).
 #
 # Usage:
-#   ./reduce_subtitles.sh <library_dir> <backup_dir>
-#   DRY_RUN=1 ./reduce_subtitles.sh <library_dir> <backup_dir>    # only report, change nothing
+#   ./reduce_subtitles.sh [-n] [-k LANGS] <library_dir> <backup_dir>
 #
-# Settings (override via environment variables):
-#   KEEP_LANGS  subtitle languages to keep (empty = remove all)  default: "ger deu de eng en"
-#   DRY_RUN     1 = only list what would be changed                         default: 0
+# Options:
+#   -n, --dry-run      only list what would be changed, change nothing
+#   -k, --keep LANGS   space-separated subtitle languages to keep (empty = remove all)
+#                      default: "ger deu de eng en"
+#   -h, --help         show usage
+# The environment variables DRY_RUN=1 and KEEP_LANGS still work as defaults;
+# options override them.
 #
 # Exit status: 0 = all files ok, 1 = at least one file failed or a usage/setup error.
 #
 # Example:
-#   KEEP_LANGS="ger deu eng" ./reduce_subtitles.sh /media/tv /media/backup_tv
-#   KEEP_LANGS="" ./reduce_subtitles.sh /media/tv /media/backup_tv    # remove all subtitles
+#   ./reduce_subtitles.sh -k "ger deu eng" /media/tv /media/backup_tv
+#   ./reduce_subtitles.sh -n /media/tv /media/backup_tv        # only report
+#   ./reduce_subtitles.sh -k "" /media/tv /media/backup_tv     # remove all subtitles
 #
 # Requires: bash >= 4.4, GNU coreutils, ffmpeg/ffprobe, mkvmerge (mkvtoolnix), jq, flock.
 
@@ -40,8 +44,32 @@ set -euo pipefail
 KEEP_LANGS="${KEEP_LANGS-ger deu de eng en}"
 DRY_RUN="${DRY_RUN:-0}"
 
+usage() {
+  cat <<EOF
+Usage: $0 [-n] [-k LANGS] <library_dir> <backup_dir>
+  -n, --dry-run      only list what would be changed, change nothing
+  -k, --keep LANGS   space-separated subtitle languages to keep (empty = remove all)
+                     default: "ger deu de eng en"
+  -h, --help         show this help
+EOF
+}
+
+while (( $# )); do
+  case "$1" in
+    -n|--dry-run) DRY_RUN=1; shift ;;
+    -k|--keep)
+      (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
+      KEEP_LANGS="$2"; shift 2 ;;
+    --keep=*)     KEEP_LANGS="${1#*=}"; shift ;;
+    -h|--help)    usage; exit 0 ;;
+    --)           shift; break ;;
+    -*)           echo "Error: unknown option '$1'." >&2; usage >&2; exit 1 ;;
+    *)            break ;;
+  esac
+done
+
 if [[ $# -ne 2 ]]; then
-  echo "Usage: $0 <library_dir> <backup_dir>" >&2
+  usage >&2
   exit 1
 fi
 
