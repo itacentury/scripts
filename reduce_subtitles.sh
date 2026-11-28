@@ -57,9 +57,13 @@ if [[ "$SRC" == "$BACKUP"/* ]]; then
   exit 1
 fi
 
-# Lock the library dir itself: no lock file, released by the kernel on exit.
-exec 9<"$SRC"
-flock -n 9 || { echo "Error: another run is active on '$SRC'." >&2; exit 1; }
+# One global lock file on local disk: flock on an NFS library dir would need a write fd,
+# and a global lock also blocks overlapping runs (e.g. /media/tv and /media/tv/Show).
+# Opened read-only, so runs as other users can share it (fs.protected_regular).
+lock=/tmp/reduce_subtitles.lock
+[[ -e "$lock" ]] || { : >>"$lock"; } 2>/dev/null || true
+exec 9<"$lock"
+flock -n 9 || { echo "Error: another run is active (lock: $lock)." >&2; exit 1; }
 
 [[ "$DRY_RUN" == "1" ]] || mkdir -p -- "$BACKUP"
 
