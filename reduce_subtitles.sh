@@ -26,7 +26,7 @@
 #                      default: "ger deu de eng en"
 #   -h, --help         show usage
 # The environment variables DRY_RUN=1 and KEEP_LANGS still work as defaults;
-# options override them.
+# options override them. LOCK_FILE overrides the lock path (default /tmp/reduce_subtitles.lock).
 #
 # Exit status: 0 = all files ok, 1 = at least one file failed or a usage/setup error.
 #
@@ -104,10 +104,13 @@ fi
 
 # One global lock file on local disk: flock on an NFS library dir would need a write fd,
 # and a global lock also blocks overlapping runs (e.g. /media/tv and /media/tv/Show).
-# Opened read-only, so runs as other users can share it (fs.protected_regular).
-lock=/tmp/reduce_subtitles.lock
-[[ -e "$lock" ]] || { : >>"$lock"; } 2>/dev/null || true
-exec 9<"$lock"
+# Opened read-only, so runs as other users can share it (fs.protected_regular); created
+# with mode 644 regardless of the caller's umask. Set LOCK_FILE to a shared path when runs
+# may see different /tmp directories (e.g. a systemd service with PrivateTmp=).
+lock="${LOCK_FILE:-/tmp/reduce_subtitles.lock}"
+[[ -e "$lock" ]] || (umask 022; : >>"$lock") 2>/dev/null || true
+{ exec 9<"$lock"; } 2>/dev/null \
+  || { echo "Error: cannot open lock file '$lock' (check its owner/mode, or set LOCK_FILE)." >&2; exit 1; }
 flock -n 9 || { echo "Error: another run is active (lock: $lock)." >&2; exit 1; }
 
 [[ "$DRY_RUN" == "1" ]] || mkdir -p -- "$BACKUP"
@@ -255,6 +258,8 @@ verify_output() {
 processed=0; unchanged=0; failed=0
 
 while IFS= read -r -d '' f; do
+  # Keeps the lock file young for systemd-tmpfiles aging during long runs (best effort).
+  touch -c -- "$lock" 2>/dev/null || true
   rel="${f#"$SRC"/}"
 
   ext="${f##*.}"
