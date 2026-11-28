@@ -67,8 +67,10 @@ flock -n 9 || { echo "Error: another run is active on '$SRC'." >&2; exit 1; }
 declare -A keep_set=()
 for l in $KEEP_LANGS; do keep_set["${l,,}"]=1; done
 
-tmp=""; part=""
+tmp=""; part=""; new_backup=""
 cleanup() {
+  # A backup from this pass is redundant only before the swap (tmp still there).
+  if [[ -n "$new_backup" && -n "$tmp" && -e "$tmp" ]]; then rm -f -- "$new_backup"; fi
   [[ -n "$tmp" ]] && rm -f -- "$tmp"
   [[ -n "$part" ]] && rm -f -- "$part"
   return 0
@@ -209,8 +211,9 @@ while IFS= read -r -d '' f; do
   fi
 
   # Never overwrite an earlier backup (e.g. same name, re-downloaded file).
+  # A hard link to the current file is a leftover from an interrupted run: reuse it.
   dest="$BACKUP/$rel"
-  if [[ -e "$dest" ]]; then
+  if [[ -e "$dest" && ! "$dest" -ef "$f" ]]; then
     echo "FAIL  $rel  (backup already exists: $dest)" >&2
     failed=$((failed + 1))
     continue
@@ -254,13 +257,13 @@ while IFS= read -r -d '' f; do
      && chown --reference="$f" -- "$tmp" \
      && chmod --reference="$f" -- "$tmp" \
      && mkdir -p -- "$(dirname -- "$dest")" \
-     && backup_copy "$f" "$dest" \
+     && { [[ "$dest" -ef "$f" ]] || { backup_copy "$f" "$dest" && new_backup="$dest"; }; } \
      && mv -f -- "$tmp" "$f"; then
-    tmp=""
+    tmp=""; new_backup=""
     processed=$((processed + 1))
   else
     echo "FAIL  $rel  (original left untouched)" >&2
-    cleanup; tmp=""; part=""
+    cleanup; tmp=""; part=""; new_backup=""
     failed=$((failed + 1))
   fi
 done < <(find "$SRC" -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' \) -print0)
