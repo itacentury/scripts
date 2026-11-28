@@ -91,6 +91,14 @@ backup_copy() {
   rm -f -- "$part"; part=""
 }
 
+# Gives $2 the owner and group of $1. Without root the owner usually cannot be
+# changed: keep at least the group if possible and warn instead of failing.
+copy_owner() {
+  chown --reference="$1" -- "$2" 2>/dev/null && return 0
+  chgrp --reference="$1" -- "$2" 2>/dev/null || true
+  echo "      note: owner not preserved: $(stat -c %U:%G -- "$1") -> $(stat -c %U:%G -- "$2")" >&2
+}
+
 # Max allowed duration difference (seconds) between original and new file.
 DURATION_TOLERANCE=2
 
@@ -254,7 +262,7 @@ while IFS= read -r -d '' f; do
   # Inside the if-chain set -e is suspended: any failing step lands in FAIL.
   if "${remux[@]}" && [[ -s "$tmp" ]] \
      && verify_output "$f" "$tmp" "$keep" \
-     && chown --reference="$f" -- "$tmp" \
+     && copy_owner "$f" "$tmp" \
      && chmod --reference="$f" -- "$tmp" \
      && mkdir -p -- "$(dirname -- "$dest")" \
      && { [[ "$dest" -ef "$f" ]] || { backup_copy "$f" "$dest" && new_backup="$dest"; }; } \
