@@ -7,7 +7,9 @@
 # Remuxes only (no re-encoding, no quality loss): mkvmerge for MKV, ffmpeg for MP4/M4V.
 # Keeps: all video, all audio, attachments (fonts), chapters, metadata,
 #        and subtitle tracks whose language is listed in KEEP_LANGS.
-# Removes: every other subtitle track, including untagged/undefined ones.
+# Removes: every other subtitle track, including untagged/undefined ones,
+#          and data tracks (timecode, QuickTime chapter text) in MP4/M4V;
+#          chapters are rewritten from the chapter metadata.
 # Files that already contain only wanted subtitles (or none) are left untouched.
 # Originals are moved to a backup directory (keeping the folder structure).
 #
@@ -213,9 +215,10 @@ while IFS= read -r -d '' f; do
     fi
     remux=(remux_mkv "$f" "$tmp" "${selection[@]}")
   else
-    # Take everything, then drop unwanted subtitles by index (keeps original order).
+    # Take everything, then drop unwanted subtitles (keeps original order) and data tracks,
+    # which the MP4 muxer may refuse; chapters are rewritten from the chapter metadata.
     remux=(ffmpeg -nostdin -hide_banner -v error -y -i "$f"
-           -map 0 "${drop_maps[@]}"
+           -map 0 "${drop_maps[@]}" -map -0:d
            -c copy -f mp4 -movflags +faststart "$tmp")
   fi
 
