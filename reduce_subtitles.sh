@@ -163,6 +163,8 @@ while IFS= read -r -d '' f; do
   if ffmpeg -nostdin -hide_banner -v error -y -i "$f" "${map_args[@]}" \
         -c copy "${fmt[@]}" "$tmp" && [[ -s "$tmp" ]] \
      && verify_output "$f" "$tmp" "$keep" \
+     && chown --reference="$f" -- "$tmp" \
+     && chmod --reference="$f" -- "$tmp" \
      && mkdir -p -- "$(dirname -- "$dest")" \
      && backup_copy "$f" "$dest" \
      && mv -f -- "$tmp" "$f"; then
