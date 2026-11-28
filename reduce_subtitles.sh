@@ -7,9 +7,11 @@
 # Remuxes only (no re-encoding, no quality loss): mkvmerge for MKV, ffmpeg for MP4/M4V.
 # Keeps: all video, all audio, attachments (fonts), chapters, metadata,
 #        and subtitle tracks whose language is listed in KEEP_LANGS.
-# Removes: every other subtitle track, including untagged/undefined ones,
+# Removes: every other subtitle track, including ones tagged "und" (undefined),
 #          and data tracks (timecode, QuickTime chapter text) in MP4/M4V;
 #          chapters are rewritten from the chapter metadata.
+# Note: an MKV track without a language element is English by Matroska definition
+#       (mkvmerge reports "eng"), so it is kept when English is in KEEP_LANGS.
 # Files that already contain only wanted subtitles (or none) are left untouched.
 # Originals are moved to a backup directory (keeping the folder structure).
 #
