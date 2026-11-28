@@ -37,14 +37,19 @@ for cmd in ffmpeg ffprobe realpath; do
 done
 
 [[ -d "$1" ]] || { echo "Error: library dir '$1' does not exist." >&2; exit 1; }
-mkdir -p "$2"
 SRC="$(realpath "$1")"
-BACKUP="$(realpath "$2")"
+BACKUP="$(realpath -m "$2")"
 
 if [[ "$BACKUP" == "$SRC" || "$BACKUP" == "$SRC"/* ]]; then
   echo "Error: backup dir must NOT be inside the library dir (Emby would show duplicates)." >&2
   exit 1
 fi
+if [[ "$SRC" == "$BACKUP"/* ]]; then
+  echo "Error: library dir must NOT be inside the backup dir." >&2
+  exit 1
+fi
+
+[[ "$DRY_RUN" == "1" ]] || mkdir -p -- "$BACKUP"
 
 # Lowercased set of wanted languages; tags are compared case-insensitively.
 declare -A keep_set=()
