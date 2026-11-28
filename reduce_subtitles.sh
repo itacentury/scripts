@@ -14,6 +14,8 @@
 #       (mkvmerge reports "eng"), so it is kept when English is in KEEP_LANGS.
 # Files that already contain only wanted subtitles (or none) are left untouched.
 # Originals are moved to a backup directory (keeping the folder structure).
+# Note: a SIGKILL or power loss after a cross-filesystem backup copy but before the swap
+#       leaves a backup of an unchanged file; it blocks that file until removed by hand.
 #
 # Usage:
 #   ./reduce_subtitles.sh [-n] [-k LANGS] <library_dir> <backup_dir>
@@ -316,6 +318,9 @@ while IFS= read -r -d '' f; do
     continue
   fi
 
+  # A leftover hard link (see above) belongs to this pass: drop it again if the pass fails.
+  [[ -e "$dest" ]] && new_backup="$dest"
+
   tmp="$f.tmp"
   if [[ "$kind" == mkv ]]; then
     if (( keep == 0 )); then
@@ -346,6 +351,8 @@ while IFS= read -r -d '' f; do
     processed=$((processed + 1))
   else
     echo "FAIL  $rel  (original left untouched)" >&2
+    # The swap is the last step, so it has not happened: the backup is redundant.
+    [[ -n "$new_backup" ]] && rm -f -- "$new_backup"
     cleanup; tmp=""; part=""; new_backup=""
     failed=$((failed + 1))
   fi
