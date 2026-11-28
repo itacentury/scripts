@@ -50,9 +50,24 @@ fi
 declare -A keep_set=()
 for l in $KEEP_LANGS; do keep_set["${l,,}"]=1; done
 
-tmp=""
-cleanup() { [[ -n "$tmp" && -f "$tmp" ]] && rm -f -- "$tmp"; }
-trap 'cleanup; echo; echo "Aborted." >&2; exit 130' INT TERM
+tmp=""; part=""
+cleanup() {
+  [[ -n "$tmp" ]] && rm -f -- "$tmp"
+  [[ -n "$part" ]] && rm -f -- "$part"
+  return 0
+}
+trap cleanup EXIT
+trap 'echo; echo "Aborted." >&2; exit 130' INT TERM
+
+# Puts a copy of $1 at $2 without touching $1. Hard link when on the same filesystem
+# (instant, no extra space); otherwise copy to a .part file and rename it, so an
+# interrupted copy never looks like a complete backup.
+backup_copy() {
+  ln -- "$1" "$2" 2>/dev/null && return 0
+  part="$2.part"
+  cp -p -- "$1" "$part" && mv -f -- "$part" "$2" || return 1
+  part=""
+}
 
 processed=0; unchanged=0; failed=0
 
@@ -93,17 +108,21 @@ while IFS= read -r -d '' f; do
     mp4|m4v) fmt=(-f mp4 -movflags +faststart) ;;
   esac
 
+  # Backup first, then swap in the new file with a same-directory rename (atomic),
+  # so the library path always holds either the old or the new file.
+  # Inside the if-chain set -e is suspended: any failing step lands in FAIL.
   tmp="$f.tmp"
+  dest="$BACKUP/$rel"
   if ffmpeg -nostdin -hide_banner -v error -y -i "$f" "${map_args[@]}" \
-        -c copy "${fmt[@]}" "$tmp" && [[ -s "$tmp" ]]; then
-    mkdir -p "$BACKUP/$(dirname "$rel")"
-    mv -- "$f" "$BACKUP/$rel"
-    mv -- "$tmp" "$f"
+        -c copy "${fmt[@]}" "$tmp" && [[ -s "$tmp" ]] \
+     && mkdir -p -- "$(dirname -- "$dest")" \
+     && backup_copy "$f" "$dest" \
+     && mv -f -- "$tmp" "$f"; then
     tmp=""
     processed=$((processed + 1))
   else
     echo "FAIL  $rel  (original left untouched)" >&2
-    cleanup; tmp=""
+    cleanup; tmp=""; part=""
     failed=$((failed + 1))
   fi
 done < <(find "$SRC" -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' \) -print0)
