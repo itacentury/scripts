@@ -69,6 +69,36 @@ backup_copy() {
   part=""
 }
 
+# Max allowed duration difference (seconds) between original and new file.
+DURATION_TOLERANCE=2
+
+# Prints "<video> <audio> <subtitle> <duration|NA>" for a file.
+probe_summary() {
+  ffprobe -v error -show_entries stream=codec_type:format=duration \
+          -of default=nw=1:nk=1 "$1" </dev/null \
+    | awk '/^video$/{v++} /^audio$/{a++} /^subtitle$/{s++} /^[0-9.]+$/{d=$0}
+           END{printf "%d %d %d %s\n", v, a, s, (d == "" ? "NA" : d)}'
+}
+
+# Checks the remuxed file $2 against the original $1: same video/audio track counts,
+# exactly $3 subtitle tracks, and about the same duration.
+verify_output() {
+  local sv sa ss sd ov oa os od
+  read -r sv sa ss sd < <(probe_summary "$1")
+  read -r ov oa os od < <(probe_summary "$2")
+  if (( ov != sv || oa != sa )); then
+    echo "      check: video/audio tracks $sv/$sa -> $ov/$oa" >&2; return 1
+  fi
+  if (( os != $3 )); then
+    echo "      check: expected $3 subtitle tracks, got $os" >&2; return 1
+  fi
+  [[ "$sd" == NA || "$od" == NA ]] && return 0
+  awk -v a="$sd" -v b="$od" -v t="$DURATION_TOLERANCE" \
+      'BEGIN { d = a - b; if (d < 0) d = -d; exit !(d <= t) }' && return 0
+  echo "      check: duration ${sd}s -> ${od}s" >&2
+  return 1
+}
+
 processed=0; unchanged=0; failed=0
 
 while IFS= read -r -d '' f; do
@@ -115,6 +145,7 @@ while IFS= read -r -d '' f; do
   dest="$BACKUP/$rel"
   if ffmpeg -nostdin -hide_banner -v error -y -i "$f" "${map_args[@]}" \
         -c copy "${fmt[@]}" "$tmp" && [[ -s "$tmp" ]] \
+     && verify_output "$f" "$tmp" "$keep" \
      && mkdir -p -- "$(dirname -- "$dest")" \
      && backup_copy "$f" "$dest" \
      && mv -f -- "$tmp" "$f"; then
