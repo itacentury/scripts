@@ -22,7 +22,7 @@
 # Example:
 #   KEEP_LANGS="ger deu eng" ./reduce_subtitles.sh /media/tv /media/backup_tv
 #
-# Requires: bash >= 4.4, GNU coreutils, ffmpeg/ffprobe.
+# Requires: bash >= 4.4, GNU coreutils, ffmpeg/ffprobe, flock.
 
 set -euo pipefail
 
@@ -38,7 +38,7 @@ if [[ $# -ne 2 ]]; then
   exit 1
 fi
 
-for cmd in ffmpeg ffprobe realpath; do
+for cmd in ffmpeg ffprobe flock realpath; do
   command -v "$cmd" >/dev/null || { echo "Error: '$cmd' not found." >&2; exit 1; }
 done
 
@@ -54,6 +54,10 @@ if [[ "$SRC" == "$BACKUP"/* ]]; then
   echo "Error: library dir must NOT be inside the backup dir." >&2
   exit 1
 fi
+
+# Lock the library dir itself: no lock file, released by the kernel on exit.
+exec 9<"$SRC"
+flock -n 9 || { echo "Error: another run is active on '$SRC'." >&2; exit 1; }
 
 [[ "$DRY_RUN" == "1" ]] || mkdir -p -- "$BACKUP"
 
