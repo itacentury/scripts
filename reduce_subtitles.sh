@@ -4,7 +4,7 @@
 #
 # Removes unwanted embedded subtitle tracks from MKV, MP4 and M4V files.
 # All other file types in the library are ignored.
-# Uses stream copy only (no re-encoding, no quality loss).
+# Remuxes only (no re-encoding, no quality loss): mkvmerge for MKV, ffmpeg for MP4/M4V.
 # Keeps: all video, all audio, attachments (fonts), chapters, metadata,
 #        and subtitle tracks whose language is listed in KEEP_LANGS.
 # Removes: every other subtitle track, including untagged/undefined ones.
@@ -22,7 +22,7 @@
 # Example:
 #   KEEP_LANGS="ger deu eng" ./reduce_subtitles.sh /media/tv /media/backup_tv
 #
-# Requires: bash >= 4.4, GNU coreutils, ffmpeg/ffprobe, flock.
+# Requires: bash >= 4.4, GNU coreutils, ffmpeg/ffprobe, mkvmerge (mkvtoolnix), jq, flock.
 
 set -euo pipefail
 
@@ -38,7 +38,7 @@ if [[ $# -ne 2 ]]; then
   exit 1
 fi
 
-for cmd in ffmpeg ffprobe flock realpath; do
+for cmd in ffmpeg ffprobe mkvmerge jq flock realpath; do
   command -v "$cmd" >/dev/null || { echo "Error: '$cmd' not found." >&2; exit 1; }
 done
 
@@ -90,6 +90,34 @@ backup_copy() {
 # Max allowed duration difference (seconds) between original and new file.
 DURATION_TOLERANCE=2
 
+# Prints one line "<id>,<lang>[,<lang_ietf>]" per subtitle track of file $2 (kind $1).
+# MKV uses mkvmerge's own track IDs, so selection and remux can never disagree.
+probe_subtitles() {
+  if [[ "$1" == mp4 ]]; then
+    ffprobe -v error -select_streams s -show_entries stream=index:stream_tags=language \
+            -of csv=p=0 "$2" </dev/null
+    return
+  fi
+  local json rc=0
+  json="$(mkvmerge -J "$2" </dev/null)" || rc=$?
+  (( rc <= 1 )) || return 1   # 1 = warnings only
+  jq -r 'if .container.recognized != true then error("not recognized") else
+           .tracks[] | select(.type == "subtitles")
+           | "\(.id),\(.properties.language // ""),\(.properties.language_ietf // "")"
+         end' <<< "$json"
+}
+
+is_wanted() {
+  [[ -n "$1" && -n "${keep_set[${1,,}]:-}" ]]
+}
+
+# mkvmerge exit code 1 means warnings only; the result is verified afterwards anyway.
+remux_mkv() {   # <in> <out> <track selection args...>
+  local rc=0
+  mkvmerge -q -o "$2" "${@:3}" "$1" </dev/null || rc=$?
+  (( rc <= 1 ))
+}
+
 # Prints "<video> <audio> <subtitle> <duration|NA>" for a file.
 probe_summary() {
   ffprobe -v error -show_entries stream=codec_type:format=duration \
@@ -124,35 +152,33 @@ while IFS= read -r -d '' f; do
 
   ext="${f##*.}"
   case "${ext,,}" in
-    mkv)     fmt=(-f matroska) ;;
-    mp4|m4v) fmt=(-f mp4 -movflags +faststart) ;;
+    mkv)     kind=mkv ;;
+    mp4|m4v) kind=mp4 ;;
     *)
       echo "FAIL  $rel  (unsupported extension)" >&2
       failed=$((failed + 1))
       continue ;;
   esac
 
-  # Decide per subtitle stream in bash and select kept ones by absolute index,
-  # so counting and ffmpeg's selection can never disagree.
-  # ffmpeg mapping: take everything, then drop each unwanted subtitle by index (keeps original order).
-  # Probe into a variable first: a process substitution would hide ffprobe's exit status.
-  if ! probe="$(ffprobe -v error -select_streams s \
-                  -show_entries stream=index:stream_tags=language \
-                  -of csv=p=0 "$f" </dev/null)"; then
-    echo "FAIL  $rel  (unreadable, ffprobe failed)" >&2
+  # Decide per subtitle track in bash and select by ID, so counting and the remux
+  # selection can never disagree.
+  # Probe into a variable first: a process substitution would hide the exit status.
+  if ! probe="$(probe_subtitles "$kind" "$f")"; then
+    echo "FAIL  $rel  (unreadable, probe failed)" >&2
     failed=$((failed + 1))
     continue
   fi
 
   total=0; keep=0
-  map_args=(-map 0)
-  while IFS=, read -r idx lang; do
-    [[ -n "$idx" ]] || continue
+  keep_ids=(); drop_maps=()
+  while IFS=, read -r id lang lang_ietf; do
+    [[ -n "$id" ]] || continue
     total=$((total + 1))
-    if [[ -n "$lang" && -n "${keep_set[${lang,,}]:-}" ]]; then
+    if is_wanted "$lang" || is_wanted "$lang_ietf"; then
       keep=$((keep + 1))
+      keep_ids+=("$id")
     else
-      map_args+=(-map "-0:${idx}")
+      drop_maps+=(-map "-0:${id}")
     fi
   done <<< "$probe"
 
@@ -178,12 +204,25 @@ while IFS= read -r -d '' f; do
 
   echo "DO    $rel  ($total -> $keep subtitle tracks)"
 
+  tmp="$f.tmp"
+  if [[ "$kind" == mkv ]]; then
+    if (( keep == 0 )); then
+      selection=(--no-subtitles)
+    else
+      selection=(--subtitle-tracks "$(IFS=,; echo "${keep_ids[*]}")")
+    fi
+    remux=(remux_mkv "$f" "$tmp" "${selection[@]}")
+  else
+    # Take everything, then drop unwanted subtitles by index (keeps original order).
+    remux=(ffmpeg -nostdin -hide_banner -v error -y -i "$f"
+           -map 0 "${drop_maps[@]}"
+           -c copy -f mp4 -movflags +faststart "$tmp")
+  fi
+
   # Backup first, then swap in the new file with a same-directory rename (atomic),
   # so the library path always holds either the old or the new file.
   # Inside the if-chain set -e is suspended: any failing step lands in FAIL.
-  tmp="$f.tmp"
-  if ffmpeg -nostdin -hide_banner -v error -y -i "$f" "${map_args[@]}" \
-        -c copy "${fmt[@]}" "$tmp" && [[ -s "$tmp" ]] \
+  if "${remux[@]}" && [[ -s "$tmp" ]] \
      && verify_output "$f" "$tmp" "$keep" \
      && chown --reference="$f" -- "$tmp" \
      && chmod --reference="$f" -- "$tmp" \
