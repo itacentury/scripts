@@ -20,11 +20,12 @@
 #   DRY_RUN=1 ./reduce_subtitles.sh <library_dir> <backup_dir>    # only report, change nothing
 #
 # Settings (override via environment variables):
-#   KEEP_LANGS  subtitle languages to keep          default: "ger deu de eng en"
+#   KEEP_LANGS  subtitle languages to keep (empty = remove all)  default: "ger deu de eng en"
 #   DRY_RUN     1 = only list what would be changed                         default: 0
 #
 # Example:
 #   KEEP_LANGS="ger deu eng" ./reduce_subtitles.sh /media/tv /media/backup_tv
+#   KEEP_LANGS="" ./reduce_subtitles.sh /media/tv /media/backup_tv    # remove all subtitles
 #
 # Requires: bash >= 4.4, GNU coreutils, ffmpeg/ffprobe, mkvmerge (mkvtoolnix), jq, flock.
 
@@ -34,7 +35,7 @@ set -euo pipefail
 (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )) \
   || { echo "Error: bash >= 4.4 required." >&2; exit 1; }
 
-KEEP_LANGS="${KEEP_LANGS:-ger deu de eng en}"
+KEEP_LANGS="${KEEP_LANGS-ger deu de eng en}"
 DRY_RUN="${DRY_RUN:-0}"
 
 if [[ $# -ne 2 ]]; then
@@ -71,7 +72,8 @@ flock -n 9 || { echo "Error: another run is active (lock: $lock)." >&2; exit 1; 
 
 # Lowercased set of wanted languages; tags are compared case-insensitively.
 declare -A keep_set=()
-for l in $KEEP_LANGS; do keep_set["${l,,}"]=1; done
+read -ra keep_langs <<< "$KEEP_LANGS"
+for l in "${keep_langs[@]}"; do keep_set["${l,,}"]=1; done
 
 tmp=""; part=""; new_backup=""
 cleanup() {
