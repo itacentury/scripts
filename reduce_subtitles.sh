@@ -122,6 +122,16 @@ processed=0; unchanged=0; failed=0
 while IFS= read -r -d '' f; do
   rel="${f#"$SRC"/}"
 
+  ext="${f##*.}"
+  case "${ext,,}" in
+    mkv)     fmt=(-f matroska) ;;
+    mp4|m4v) fmt=(-f mp4 -movflags +faststart) ;;
+    *)
+      echo "FAIL  $rel  (unsupported extension)" >&2
+      failed=$((failed + 1))
+      continue ;;
+  esac
+
   # Decide per subtitle stream in bash and select kept ones by absolute index,
   # so counting and ffmpeg's selection can never disagree.
   # ffmpeg mapping: take everything, then drop each unwanted subtitle by index (keeps original order).
@@ -167,11 +177,6 @@ while IFS= read -r -d '' f; do
   fi
 
   echo "DO    $rel  ($total -> $keep subtitle tracks)"
-  ext="${f##*.}"
-  case "${ext,,}" in
-    mkv)     fmt=(-f matroska) ;;
-    mp4|m4v) fmt=(-f mp4 -movflags +faststart) ;;
-  esac
 
   # Backup first, then swap in the new file with a same-directory rename (atomic),
   # so the library path always holds either the old or the new file.
