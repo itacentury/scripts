@@ -95,6 +95,13 @@ DURATION_TOLERANCE=2
 # Extra free space (bytes) required on the library disk beyond one file size.
 FREE_SPACE_MARGIN=$((64 * 1024 * 1024))
 
+# Progress output only on interactive runs.
+if [[ -t 2 ]]; then
+  ffmpeg_progress=(-stats); mkvmerge_progress=()
+else
+  ffmpeg_progress=(); mkvmerge_progress=(-q)
+fi
+
 # Prints one line "<id>,<lang>[,<lang_ietf>]" per subtitle track of file $2 (kind $1).
 # MKV uses mkvmerge's own track IDs, so selection and remux can never disagree.
 probe_subtitles() {
@@ -119,7 +126,7 @@ is_wanted() {
 # mkvmerge exit code 1 means warnings only; the result is verified afterwards anyway.
 remux_mkv() {   # <in> <out> <track selection args...>
   local rc=0
-  mkvmerge -q -o "$2" "${@:3}" "$1" </dev/null || rc=$?
+  mkvmerge "${mkvmerge_progress[@]}" -o "$2" "${@:3}" "$1" </dev/null || rc=$?
   (( rc <= 1 ))
 }
 
@@ -234,7 +241,7 @@ while IFS= read -r -d '' f; do
   else
     # Take everything, then drop unwanted subtitles (keeps original order) and data tracks,
     # which the MP4 muxer may refuse; chapters are rewritten from the chapter metadata.
-    remux=(ffmpeg -nostdin -hide_banner -v error -y -i "$f"
+    remux=(ffmpeg -nostdin -hide_banner -v error "${ffmpeg_progress[@]}" -y -i "$f"
            -map 0 "${drop_maps[@]}" -map -0:d
            -c copy -f mp4 -movflags +faststart "$tmp")
   fi
