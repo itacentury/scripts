@@ -90,8 +90,14 @@ trap 'exit 129' HUP
 backup_copy() {
   ln -- "$1" "$2" 2>/dev/null && return 0
   part="$2.part"
+  # Plain copy, metadata best effort: FAT/exFAT/CIFS may refuse owner or mode.
+  cp -- "$1" "$part" || return 1
+  chown --reference="$1" -- "$part" 2>/dev/null || true
+  chmod --reference="$1" -- "$part" 2>/dev/null || true
+  touch -r "$1" -- "$part" 2>/dev/null || true
   # ln instead of mv: fails atomically if the target exists, so a backup is never overwritten.
-  cp -p -- "$1" "$part" && ln -- "$part" "$2" || return 1
+  # Disks without hard links fall back to mv; safe because the lock rules out a second writer.
+  ln -- "$part" "$2" 2>/dev/null || { [[ ! -e "$2" ]] && mv -- "$part" "$2"; } || return 1
   rm -f -- "$part"; part=""
 }
 
