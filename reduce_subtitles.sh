@@ -197,12 +197,13 @@ has_free_space() {
   (( avail >= size + FREE_SPACE_MARGIN ))
 }
 
-# Prints "<video> <audio> <subtitle> <duration|NA>" for a file.
+# Prints "<video> <audio> <subtitle> <duration|NA> <t|c>" for a file.
 # Duration is the longest video/audio track (container duration as fallback): a dropped
 # subtitle track with cues past the video end would otherwise extend the container duration.
+# The last field says where the duration came from: t = track, c = container fallback.
 probe_summary() {
   ffprobe -v error \
-          -show_entries stream=codec_type,duration:stream_tags=DURATION:format=duration \
+          -show_entries stream=codec_type,duration:stream_tags:format=duration \
           -of default "$1" </dev/null \
     | awk -F= '
         /^\[STREAM\]/ { sec = "s"; t = "" }
@@ -214,22 +215,22 @@ probe_summary() {
         sec == "s" && (t == "video" || t == "audio") {
           x = ""
           if ($1 == "duration" && $2 ~ /^[0-9.]+$/) x = $2
-          if ($1 == "TAG:DURATION" && split($2, p, ":") == 3) x = p[1] * 3600 + p[2] * 60 + p[3]
+          if ($1 ~ /^TAG:DURATION(-|$)/ && split($2, p, ":") == 3) x = p[1] * 3600 + p[2] * 60 + p[3]
           if (x != "" && x + 0 > m) m = x + 0
         }
         sec == "f" && $1 == "duration" && $2 ~ /^[0-9.]+$/ { fd = $2 }
         END {
           d = (m > 0 ? m : fd)
-          printf "%d %d %d %s\n", v, a, s, (d == "" ? "NA" : d)
+          printf "%d %d %d %s %s\n", v, a, s, (d == "" ? "NA" : d), (m > 0 ? "t" : "c")
         }'
 }
 
 # Checks the remuxed file $2 against the original $1: same video/audio track counts,
 # exactly $3 subtitle tracks, and about the same video/audio duration.
 verify_output() {
-  local sv sa ss sd ov oa os od
-  read -r sv sa ss sd < <(probe_summary "$1")
-  read -r ov oa os od < <(probe_summary "$2")
+  local sv sa ss sd ssrc ov oa os od osrc
+  read -r sv sa ss sd ssrc < <(probe_summary "$1")
+  read -r ov oa os od osrc < <(probe_summary "$2")
   if (( ov != sv || oa != sa )); then
     echo "      check: video/audio tracks $sv/$sa -> $ov/$oa" >&2; return 1
   fi
@@ -237,8 +238,11 @@ verify_output() {
     echo "      check: expected $3 subtitle tracks, got $os" >&2; return 1
   fi
   [[ "$sd" == NA || "$od" == NA ]] && return 0
-  awk -v a="$sd" -v b="$od" -v t="$DURATION_TOLERANCE" \
-      'BEGIN { d = a - b; if (d < 0) d = -d; exit !(d <= t) }' && return 0
+  # A container duration may include dropped late subtitle cues, and dropping tracks can
+  # only shorten the file: then only check that the output is not longer.
+  awk -v a="$sd" -v b="$od" -v t="$DURATION_TOLERANCE" -v one_way="$([[ $ssrc == c ]] && echo 1)" \
+      'BEGIN { d = a - b; if (one_way) exit !(-d <= t); if (d < 0) d = -d; exit !(d <= t) }' \
+    && return 0
   echo "      check: duration ${sd}s -> ${od}s" >&2
   return 1
 }
