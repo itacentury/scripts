@@ -107,6 +107,15 @@ while IFS= read -r -d '' f; do
   # Decide per subtitle stream in bash and select kept ones by absolute index,
   # so counting and ffmpeg's selection can never disagree.
   # ffmpeg mapping: take everything, drop all subtitles, then add back the kept ones.
+  # Probe into a variable first: a process substitution would hide ffprobe's exit status.
+  if ! probe="$(ffprobe -v error -select_streams s \
+                  -show_entries stream=index:stream_tags=language \
+                  -of csv=p=0 "$f" </dev/null)"; then
+    echo "FAIL  $rel  (unreadable, ffprobe failed)" >&2
+    failed=$((failed + 1))
+    continue
+  fi
+
   total=0; keep=0
   map_args=(-map 0 -map -0:s)
   while IFS=, read -r idx lang; do
@@ -115,9 +124,7 @@ while IFS= read -r -d '' f; do
     [[ -n "$lang" && -n "${keep_set[${lang,,}]:-}" ]] || continue
     keep=$((keep + 1))
     map_args+=(-map "0:${idx}")
-  done < <(ffprobe -v error -select_streams s \
-             -show_entries stream=index:stream_tags=language \
-             -of csv=p=0 "$f" </dev/null || true)
+  done <<< "$probe"
 
   # Nothing to remove (no subtitles, or only wanted ones) -> leave file alone
   if (( total == keep )); then
