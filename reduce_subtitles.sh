@@ -62,7 +62,9 @@ cleanup() {
   return 0
 }
 trap cleanup EXIT
-trap 'echo; echo "Aborted." >&2; exit 130' INT TERM
+trap 'echo; echo "Aborted." >&2; exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # Puts a copy of $1 at $2 without touching $1. Hard link when on the same filesystem
 # (instant, no extra space); otherwise copy to a .part file and rename it, so an
