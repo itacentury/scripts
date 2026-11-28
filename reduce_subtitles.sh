@@ -20,7 +20,7 @@
 #
 # Options:
 #   -n, --dry-run      only list what would be changed, change nothing
-#   -k, --keep LANGS   space-separated subtitle languages to keep (empty = remove all)
+#   -k, --keep LANGS   space- or comma-separated subtitle languages to keep (empty = remove all)
 #                      default: "ger deu de eng en"
 #   -h, --help         show usage
 # The environment variables DRY_RUN=1 and KEEP_LANGS still work as defaults;
@@ -48,7 +48,7 @@ usage() {
   cat <<EOF
 Usage: $0 [-n] [-k LANGS] <library_dir> <backup_dir>
   -n, --dry-run      only list what would be changed, change nothing
-  -k, --keep LANGS   space-separated subtitle languages to keep (empty = remove all)
+  -k, --keep LANGS   space- or comma-separated subtitle languages to keep (empty = remove all)
                      default: "ger deu de eng en"
   -h, --help         show this help
 EOF
@@ -72,6 +72,16 @@ if [[ $# -ne 2 ]]; then
   usage >&2
   exit 1
 fi
+
+# Lowercased set of wanted languages; tags are compared case-insensitively.
+declare -A keep_set=()
+IFS=$', \t' read -ra keep_langs <<< "$KEEP_LANGS"
+for l in "${keep_langs[@]}"; do
+  [[ "$l" =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]+)*$ ]] \
+    || { echo "Error: invalid language code '$l'." >&2; exit 1; }
+  keep_set["${l,,}"]=1
+done
+echo "Keeping subtitles: ${keep_langs[*]:-(none, all subtitles will be removed)}"
 
 for cmd in ffmpeg ffprobe mkvmerge jq flock realpath; do
   command -v "$cmd" >/dev/null || { echo "Error: '$cmd' not found." >&2; exit 1; }
@@ -99,11 +109,6 @@ exec 9<"$lock"
 flock -n 9 || { echo "Error: another run is active (lock: $lock)." >&2; exit 1; }
 
 [[ "$DRY_RUN" == "1" ]] || mkdir -p -- "$BACKUP"
-
-# Lowercased set of wanted languages; tags are compared case-insensitively.
-declare -A keep_set=()
-read -ra keep_langs <<< "$KEEP_LANGS"
-for l in "${keep_langs[@]}"; do keep_set["${l,,}"]=1; done
 
 tmp=""; part=""; new_backup=""
 cleanup() {
