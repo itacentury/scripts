@@ -228,9 +228,12 @@ probe_summary() {
 # Checks the remuxed file $2 against the original $1: same video/audio track counts,
 # exactly $3 subtitle tracks, and about the same video/audio duration.
 verify_output() {
-  local sv sa ss sd ssrc ov oa os od osrc
-  read -r sv sa ss sd ssrc < <(probe_summary "$1")
-  read -r ov oa os od osrc < <(probe_summary "$2")
+  local s o sv sa sd ssrc ov oa os od
+  s="$(probe_summary "$1")" || { echo "      check: probe failed" >&2; return 1; }
+  o="$(probe_summary "$2")" || { echo "      check: probe failed" >&2; return 1; }
+  read -r sv sa _ sd ssrc <<< "$s"
+  read -r ov oa os od _ <<< "$o"
+  (( sv + sa > 0 )) || { echo "      check: no video/audio found" >&2; return 1; }
   if (( ov != sv || oa != sa )); then
     echo "      check: video/audio tracks $sv/$sa -> $ov/$oa" >&2; return 1
   fi
