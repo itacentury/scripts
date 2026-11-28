@@ -23,6 +23,8 @@
 #   KEEP_LANGS  subtitle languages to keep (empty = remove all)  default: "ger deu de eng en"
 #   DRY_RUN     1 = only list what would be changed                         default: 0
 #
+# Exit status: 0 = all files ok, 1 = at least one file failed or a usage/setup error.
+#
 # Example:
 #   KEEP_LANGS="ger deu eng" ./reduce_subtitles.sh /media/tv /media/backup_tv
 #   KEEP_LANGS="" ./reduce_subtitles.sh /media/tv /media/backup_tv    # remove all subtitles
@@ -318,3 +320,5 @@ else
 fi
 echo "  already clean (skipped): $unchanged"
 echo "  failed:                  $failed"
+
+exit $(( failed > 0 ))
