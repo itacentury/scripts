@@ -92,6 +92,9 @@ backup_copy() {
 # Max allowed duration difference (seconds) between original and new file.
 DURATION_TOLERANCE=2
 
+# Extra free space (bytes) required on the library disk beyond one file size.
+FREE_SPACE_MARGIN=$((64 * 1024 * 1024))
+
 # Prints one line "<id>,<lang>[,<lang_ietf>]" per subtitle track of file $2 (kind $1).
 # MKV uses mkvmerge's own track IDs, so selection and remux can never disagree.
 probe_subtitles() {
@@ -118,6 +121,14 @@ remux_mkv() {   # <in> <out> <track selection args...>
   local rc=0
   mkvmerge -q -o "$2" "${@:3}" "$1" </dev/null || rc=$?
   (( rc <= 1 ))
+}
+
+# True if the filesystem holding $1 has room for one more copy of it.
+has_free_space() {
+  local avail size
+  avail="$(df -B1 --output=avail -- "$(dirname -- "$1")" | tail -n 1)" || return 1
+  size="$(stat -c %s -- "$1")" || return 1
+  (( avail >= size + FREE_SPACE_MARGIN ))
 }
 
 # Prints "<video> <audio> <subtitle> <duration|NA>" for a file.
@@ -205,6 +216,12 @@ while IFS= read -r -d '' f; do
   fi
 
   echo "DO    $rel  ($total -> $keep subtitle tracks)"
+
+  if ! has_free_space "$f"; then
+    echo "FAIL  $rel  (not enough free space for the temporary file)" >&2
+    failed=$((failed + 1))
+    continue
+  fi
 
   tmp="$f.tmp"
   if [[ "$kind" == mkv ]]; then
