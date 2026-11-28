@@ -46,13 +46,9 @@ if [[ "$BACKUP" == "$SRC" || "$BACKUP" == "$SRC"/* ]]; then
   exit 1
 fi
 
-# ffmpeg mapping: take everything, drop all subtitles, then add back the wanted languages.
-map_args=(-map 0 -map -0:s)
-lang_regex=""
-for l in $KEEP_LANGS; do
-  map_args+=(-map "0:s:m:language:${l}?")
-  lang_regex+="${lang_regex:+|}${l}"
-done
+# Lowercased set of wanted languages; tags are compared case-insensitively.
+declare -A keep_set=()
+for l in $KEEP_LANGS; do keep_set["${l,,}"]=1; done
 
 tmp=""
 cleanup() { [[ -n "$tmp" && -f "$tmp" ]] && rm -f -- "$tmp"; }
@@ -63,12 +59,20 @@ processed=0; unchanged=0; failed=0
 while IFS= read -r -d '' f; do
   rel="${f#"$SRC"/}"
 
-  total="$(ffprobe -v error -select_streams s -show_entries stream=index \
-             -of csv=p=0 "$f" </dev/null | wc -l || true)"
-
-  keep="$(ffprobe -v error -select_streams s -show_entries stream_tags=language \
-            -of csv=p=0 "$f" </dev/null | grep -Eic "^(${lang_regex})$" || true)"
-  keep="${keep:-0}"
+  # Decide per subtitle stream in bash and select kept ones by absolute index,
+  # so counting and ffmpeg's selection can never disagree.
+  # ffmpeg mapping: take everything, drop all subtitles, then add back the kept ones.
+  total=0; keep=0
+  map_args=(-map 0 -map -0:s)
+  while IFS=, read -r idx lang; do
+    [[ -n "$idx" ]] || continue
+    total=$((total + 1))
+    [[ -n "$lang" && -n "${keep_set[${lang,,}]:-}" ]] || continue
+    keep=$((keep + 1))
+    map_args+=(-map "0:${idx}")
+  done < <(ffprobe -v error -select_streams s \
+             -show_entries stream=index:stream_tags=language \
+             -of csv=p=0 "$f" </dev/null || true)
 
   # Nothing to remove (no subtitles, or only wanted ones) -> leave file alone
   if (( total == keep )); then
