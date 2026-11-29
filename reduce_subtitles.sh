@@ -17,6 +17,8 @@
 #       A code with a subtag (e.g. "pt-BR") matches only that exact tag, which only MKV
 #       files can carry (MP4 stores plain 3-letter codes).
 # Files that already contain only wanted subtitles (or none) are left untouched.
+# A rewritten file keeps the original's owner, group and mode, but not its xattrs or ACLs
+# (e.g. SELinux labels, NAS ACLs); its mtime becomes the time of the run.
 # Originals are moved to a backup directory (keeping the folder structure), unless
 # --no-backup is given: then originals are replaced (still only after a successful check).
 # If a backup with the same name already exists (e.g. from an earlier run), the next free
