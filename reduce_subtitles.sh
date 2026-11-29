@@ -53,7 +53,8 @@
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
 #   -L, --log-file PATH   also write all output to PATH (appended)
 #                         default: logs/reduce_subtitles_<date>_<time>[_dry-run].log
-#                         next to this script
+#                         next to this script; stdout and stderr stay separate, so in
+#                         the log their lines may be slightly out of order
 #       --no-log          write no log file
 #   -h, --help            show usage
 # No environment variables are read; all configuration is done via options.
@@ -101,7 +102,8 @@ Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir>
   -H, --break-hardlinks also process files with other hard links (breaks those links)
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
   -L, --log-file PATH   also write all output to PATH (appended); default:
-                        logs/reduce_subtitles_<date>_<time>[_dry-run].log next to this script
+                        logs/reduce_subtitles_<date>_<time>[_dry-run].log next to this script;
+                        in the log, stdout and stderr lines may be slightly out of order
       --no-log          write no log file
   -h, --help            show this help
 EOF
@@ -156,14 +158,17 @@ interactive=0
 # All further output also goes to the log file. Set up before the lock fd 9 is opened, so
 # the logger never holds the lock. The logger ignores INT/TERM/HUP, so it still records
 # "Aborted." on Ctrl-C; sed keeps only the final state of \r progress lines.
-log_pid=""
+log_pid=""; err_log_pid=""
 finish_log() {   # <exit status>
   [[ -n "$log_pid" ]] || return 0
   echo "=== $(date '+%F %T') end: exit status $1"
-  # Closing the pipe ends the logger; wait so its last lines appear before the prompt.
+  # Closing the pipes ends the loggers; wait so their last lines appear before the prompt.
+  # The stdout logger holds a copy of the stderr pipe, so it has to end first.
+  # bash < 5.1 cannot wait for the earlier process substitution; that wait just fails.
   exec 1>&3 2>&4
   wait "$log_pid" 2>/dev/null || true
-  log_pid=""
+  wait "$err_log_pid" 2>/dev/null || true
+  log_pid=""; err_log_pid=""
 }
 if (( ! NO_LOG )); then
   if [[ -z "$LOG_FILE" ]]; then
@@ -174,13 +179,18 @@ if (( ! NO_LOG )); then
   { mkdir -p -- "$(dirname -- "$LOG_FILE")" && : >>"$LOG_FILE"; } 2>/dev/null \
     || { echo "Error: cannot write log file '$LOG_FILE'." >&2; exit 1; }
   exec 3>&1 4>&2
-  # A separate sh: bash does not keep trap '' INT for commands run from a process substitution.
-  # tee writes to the original stdout via the inherited fd 3, never via /dev/fd/3: on Linux
+  # One logger per stream, so stderr stays on the original stderr (fd 4) and stdout on the
+  # original stdout (fd 3); both append to the log, so their lines may interleave slightly
+  # out of order. A separate sh: bash does not keep trap '' INT for commands run from a
+  # process substitution. tee writes via the inherited fd, never via /dev/fd/3: on Linux
   # that path re-opens (and truncates) a redirected file. /dev/fd/5 is the pipe to sed.
-  exec > >(exec sh -c 'trap "" INT TERM HUP
-                       { tee --output-error=warn /dev/fd/5 >&3; } 5>&1 |
-                         sed -u "s/\r\$//; s/.*\r//" >>"$1"' \
-                    sh "$LOG_FILE") 2>&1
+  log_sink='trap "" INT TERM HUP
+            { tee --output-error=warn /dev/fd/5 >&"$2"; } 5>&1 |
+              sed -u "s/\r\$//; s/.*\r//" >>"$1"'
+  # stderr logger first, so it does not hold the stdout pipe open.
+  exec 2> >(exec sh -c "$log_sink" sh "$LOG_FILE" 4)
+  err_log_pid=$!
+  exec > >(exec sh -c "$log_sink" sh "$LOG_FILE" 3)
   log_pid=$!
   # Replaced by on_exit (which calls finish_log) once the main setup is done.
   trap 'finish_log $?' EXIT
