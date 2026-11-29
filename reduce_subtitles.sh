@@ -12,6 +12,9 @@
 #          chapters are rewritten from the chapter metadata.
 #          MP4s with a timecode track make ffmpeg/ffprobe print "Valid timecode frame rate
 #          must be specified"; this is harmless, the output is still correct.
+#          Likewise "Referenced QT chapter track not found" (an MP4 points to a chapter track
+#          that does not exist) is harmless. Messages from probing a file are printed as
+#          "note: <file>: <message>".
 # Note: an MKV track without a language element is English by Matroska definition
 #       (mkvmerge reports "eng"), so it is kept when English is in the --keep list.
 # Language codes: ISO 639-1, 639-2/B, 639-2/T or BCP 47 are accepted and normalised, so
@@ -35,16 +38,29 @@
 #       on the next run.
 #
 # Usage:
-#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] [-H] <library_dir> <backup_dir>
-#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] [-H] -B <library_dir>
+#   ./reduce_subtitles.sh [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
+#   ./reduce_subtitles.sh [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
 #
 # Options:
-#   -n, --dry-run         only list what would be changed, change nothing
+#   -n, --dry-run         only list what would be changed, change nothing (except
+#                         writing the log file)
 #   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
 #                         default: "ger eng"
+#   -m, --min-remove N    only process files with at least N unwanted subtitle tracks
+#                         (default 1); remuxing rewrites the whole file, so a higher value
+#                         skips files where only a few small tracks would go
 #   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
 #   -H, --break-hardlinks also process files with other hard links (breaks those links)
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
+#   -L, --log-file PATH   also write all output to PATH (appended)
+#                         default: logs/reduce_subtitles_<date>_<time>_<pid>[_dry-run].log
+#                         next to this script (the newest LOG_KEEP real-run and
+#                         LOG_KEEP dry-run logs are kept, see -h; pruned by real runs
+#                         only; a run blocked by the lock keeps none; if that folder is
+#                         not writable, the run continues without a log with a
+#                         warning); stdout and stderr stay separate, so in the log
+#                         their lines may be slightly out of order
+#       --no-log          write no log file (the last of -L and --no-log wins)
 #   -h, --help            show usage
 # No environment variables are read; all configuration is done via options.
 #
@@ -56,7 +72,10 @@
 #   ./reduce_subtitles.sh -k "" /media/tv /media/backup_tv     # remove all subtitles
 #   ./reduce_subtitles.sh -B /media/tv                         # no backups
 #
-# Requires: bash >= 4.4, GNU coreutils, ffmpeg/ffprobe, mkvmerge (mkvtoolnix), jq, flock.
+# Requires: bash >= 4.4, GNU coreutils >= 8.24, GNU sed, ffmpeg/ffprobe, mkvmerge (mkvtoolnix),
+#           jq, flock.
+# Optional: pkill (procps); without it, an early exit during a large library may take up
+#           to 10 s longer.
 
 set -euo pipefail
 
@@ -65,30 +84,45 @@ set -euo pipefail
   || { echo "Error: bash >= 4.4 required." >&2; exit 1; }
 
 KEEP_LANGS="ger eng"
+MIN_REMOVE=1
 DRY_RUN=0
 NO_BACKUP=0
 BREAK_HARDLINKS=0
 LOCK_FILE=/tmp/reduce_subtitles.lock
+LOG_FILE=""
+NO_LOG=0
+LOG_KEEP=30   # newest default log files kept per kind, real or dry run (current included)
 # Script-specific, so the stale cleanup never deletes another tool's temp file.
 TMP_SUFFIX=.reduce-subs.tmp
 
 usage() {
   cat <<EOF
-Usage: $0 [-n] [-k LANGS] [-l PATH] [-H] <library_dir> <backup_dir>
-       $0 [-n] [-k LANGS] [-l PATH] [-H] -B <library_dir>
-  -n, --dry-run         only list what would be changed, change nothing
+Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
+       $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
+  -n, --dry-run         only list what would be changed, change nothing (except
+                        writing the log file)
   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
                         default: "ger eng"
                         ISO 639-1/-2 codes are equivalent ("de" = "deu" = "ger", also
                         matches "de-AT"); a code with subtag ("pt-BR") matches only exactly;
                         3-letter codes outside ISO 639-2 print a warning
+  -m, --min-remove N    only process files with at least N unwanted subtitle tracks
+                        (default 1)
   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
   -H, --break-hardlinks also process files with other hard links (breaks those links)
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
+  -L, --log-file PATH   also write all output to PATH (appended); default:
+                        logs/reduce_subtitles_<date>_<time>_<pid>[_dry-run].log next to this
+                        script (newest $LOG_KEEP real-run and $LOG_KEEP dry-run logs kept,
+                        pruned by real runs only; a run blocked by the lock keeps none;
+                        not writable = warning, no log);
+                        in the log, stdout and stderr lines may be slightly out of order
+      --no-log          write no log file (the last of -L and --no-log wins)
   -h, --help            show this help
 EOF
 }
 
+orig_args=("$@")
 while (( $# )); do
   case "$1" in
     -n|--dry-run) DRY_RUN=1; shift ;;
@@ -96,18 +130,30 @@ while (( $# )); do
       (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
       KEEP_LANGS="$2"; shift 2 ;;
     --keep=*)     KEEP_LANGS="${1#*=}"; shift ;;
+    -m|--min-remove)
+      (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
+      MIN_REMOVE="$2"; shift 2 ;;
+    --min-remove=*) MIN_REMOVE="${1#*=}"; shift ;;
     -B|--no-backup) NO_BACKUP=1; shift ;;
     -H|--break-hardlinks) BREAK_HARDLINKS=1; shift ;;
     -l|--lock-file)
       (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
       LOCK_FILE="$2"; shift 2 ;;
     --lock-file=*) LOCK_FILE="${1#*=}"; shift ;;
+    -L|--log-file)
+      (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
+      LOG_FILE="$2"; NO_LOG=0; shift 2 ;;
+    --log-file=*) LOG_FILE="${1#*=}"; NO_LOG=0; shift ;;
+    --no-log)     NO_LOG=1; LOG_FILE=""; shift ;;
     -h|--help)    usage; exit 0 ;;
     --)           shift; break ;;
     -*)           echo "Error: unknown option '$1'." >&2; usage >&2; exit 1 ;;
     *)            break ;;
   esac
 done
+
+[[ "$MIN_REMOVE" =~ ^[1-9][0-9]*$ ]] \
+  || { echo "Error: --min-remove needs a positive integer." >&2; exit 1; }
 
 if [[ $# -ne $(( NO_BACKUP ? 1 : 2 )) ]]; then
   usage >&2
@@ -117,6 +163,70 @@ fi
 for cmd in ffmpeg ffprobe mkvmerge jq flock realpath; do
   command -v "$cmd" >/dev/null || { echo "Error: '$cmd' not found." >&2; exit 1; }
 done
+
+# Checked before the log redirect below turns stderr into a pipe.
+interactive=0
+[[ -t 2 ]] && interactive=1
+
+# All further output also goes to the log file. Set up before the lock fd 9 is opened, so
+# the logger never holds the lock. The logger ignores INT/TERM/HUP, so it still records
+# "Aborted." on Ctrl-C; sed keeps only the final state of \r progress lines.
+logging=0
+finish_log() {   # <exit status>
+  (( logging )) || return 0
+  echo "=== $(date '+%F %T') end: exit status $1"
+  # Closing the pipes ends the loggers; wait so their last lines appear before the prompt.
+  # bash < 5.1 cannot wait for an earlier process substitution, so the loggers are
+  # awaited via the shared lock they inherited on fd 7 (a private temp file): the
+  # exclusive lock is granted once tee and sed, the only holders, are done.
+  exec 1>&3 2>&4
+  flock -x -w 10 "$log_lock" true 2>/dev/null || true
+  rm -f -- "$log_lock"
+  logging=0
+}
+default_log=0
+if (( ! NO_LOG )); then
+  if [[ -z "$LOG_FILE" ]]; then
+    default_log=1
+    # The PID keeps runs started in the same second from sharing (and deleting) one log.
+    LOG_FILE="$(dirname -- "$(realpath -- "$0")")/logs/reduce_subtitles_$(date +%F_%H-%M-%S)_$$"
+    (( DRY_RUN )) && LOG_FILE+="_dry-run"
+    LOG_FILE+=".log"
+  fi
+  if ! { mkdir -p -- "$(dirname -- "$LOG_FILE")" && : >>"$LOG_FILE"; } 2>/dev/null; then
+    (( default_log )) || { echo "Error: cannot write log file '$LOG_FILE'." >&2; exit 1; }
+    # The default location may be read-only (system install, other user); not fatal.
+    echo "Warning: cannot write log file '$LOG_FILE'; continuing without a log" \
+         "(use -L PATH or --no-log)." >&2
+    NO_LOG=1
+  fi
+fi
+if (( ! NO_LOG )); then
+  exec 3>&1 4>&2
+  # One logger per stream, so stderr stays on the original stderr (fd 4) and stdout on the
+  # original stdout (fd 3); both append to the log, so their lines may interleave slightly
+  # out of order. A separate sh: bash does not keep trap '' INT for commands run from a
+  # process substitution. tee writes via the inherited fd, never via /dev/fd/3: on Linux
+  # that path re-opens (and truncates) a redirected file. /dev/fd/5 is the pipe to sed.
+  log_sink='trap "" INT TERM HUP
+            { tee --output-error=warn /dev/fd/5 >&"$2"; } 5>&1 |
+              sed -u "s/\r\$//; s/.*\r//" >>"$1"'
+  # stderr logger first, so it does not hold the stdout pipe open.
+  # A private lock file, shared-locked before the loggers start so they inherit it
+  # (see finish_log); closed again here so other children do not hold it.
+  log_lock="$(mktemp)"
+  exec 7>"$log_lock"
+  flock -s 7
+  exec 2> >(exec sh -c "$log_sink" sh "$LOG_FILE" 4)
+  exec > >(exec sh -c "$log_sink" sh "$LOG_FILE" 3)
+  exec 7>&-
+  logging=1
+  # Replaced by on_exit (which calls finish_log) once the main setup is done.
+  trap 'finish_log $?' EXIT
+  cmdline="$(printf "%q " "$0" "${orig_args[@]}")"
+  echo "=== $(date "+%F %T") start: ${cmdline% }"
+  echo "Log file: $LOG_FILE"
+fi
 
 # Language tags are normalised to ISO 639-2/B, the form mkvmerge reports; ffprobe returns
 # whatever 3-letter code an MP4 stores (B or T). These are all 20 T codes that differ from B.
@@ -224,6 +334,8 @@ for l in "${keep_langs[@]}"; do
   fi
 done
 echo "Keeping subtitles: ${keep_langs[*]:-(none, all subtitles will be removed)}"
+(( MIN_REMOVE > 1 )) \
+  && echo "Min. tracks to remove: $MIN_REMOVE (files with fewer unwanted tracks are skipped)"
 (( NO_BACKUP )) && echo "Backups: disabled (originals are replaced without a copy)"
 (( BREAK_HARDLINKS )) && echo "Hard-linked files: processed (links to them will be broken)"
 
@@ -255,11 +367,34 @@ lock="$LOCK_FILE"
 [[ -e "$lock" ]] || (umask 022; : >>"$lock") 2>/dev/null || true
 { exec 9<"$lock"; } 2>/dev/null \
   || { echo "Error: cannot open lock file '$lock' (check its owner/mode, or use --lock-file)." >&2; exit 1; }
-flock -n 9 || { echo "Error: another run is active (lock: $lock)." >&2; exit 1; }
+if ! flock -n 9; then
+  echo "Error: another run is active (lock: $lock)." >&2
+  # A default log holding only this message would push real logs out later.
+  if (( default_log && ! NO_LOG )); then finish_log 1; rm -f -- "$LOG_FILE"; fi
+  exit 1
+fi
+
+if (( ! NO_LOG && default_log && ! DRY_RUN )); then
+  # Pruned only under the lock, so no other run can remove the log of the run in progress.
+  # A dry run changes nothing but its own log, so real runs prune both kinds, each kept
+  # separately. Names start with the date, so glob order is oldest first. Only the script's
+  # own log folder is pruned, never a directory given with -L.
+  for kind in 0 1; do
+    old_logs=()
+    for f in "$(dirname -- "$LOG_FILE")"/reduce_subtitles_*.log; do
+      [[ "$f" == *_dry-run.log ]] && is_dry=1 || is_dry=0
+      (( is_dry == kind )) && old_logs+=("$f")
+    done
+    if (( ${#old_logs[@]} > LOG_KEEP )); then
+      rm -f -- "${old_logs[@]:0:${#old_logs[@]}-LOG_KEEP}" 2>/dev/null || true
+    fi
+  done
+fi
 
 [[ "$DRY_RUN" == "1" || -z "$BACKUP" ]] || mkdir -p -- "$BACKUP"
 
-tmp=""; part=""; new_backup=""; backup_dest=""
+tmp=""; part=""; new_backup=""; backup_dest=""; find_pid=""
+probe_err="$(mktemp)"
 cleanup() {
   # A backup from this pass is redundant only before the swap (tmp still there).
   if [[ -n "$new_backup" && -n "$tmp" && -e "$tmp" ]]; then rm -f -- "$new_backup"; fi
@@ -269,7 +404,19 @@ cleanup() {
   [[ -n "$backup_dest" ]] && prune_backup_dirs "$backup_dest"
   return 0
 }
-trap cleanup EXIT
+# cleanup also runs after a failed pass; this runs only once, at exit.
+on_exit() {
+  local rc=$?
+  # A find blocked on a full pipe would keep the stderr logger open (see finish_log).
+  # Matched as a child of this shell: find has usually exited long ago, and its PID may
+  # already belong to an unrelated process. pkill is optional: if missing, this fails
+  # silently and finish_log's 10 s timeout applies.
+  [[ -z "$find_pid" ]] || pkill -P $$ -x find 2>/dev/null || true
+  cleanup
+  rm -f -- "$probe_err"
+  finish_log "$rc"
+}
+trap on_exit EXIT
 trap 'echo; echo "Aborted." >&2; exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
@@ -316,7 +463,7 @@ DURATION_TOLERANCE=2
 FREE_SPACE_MARGIN=$((64 * 1024 * 1024))
 
 # Progress output only on interactive runs.
-if [[ -t 2 ]]; then
+if (( interactive )); then
   ffmpeg_progress=(-stats); mkvmerge_progress=()
 else
   ffmpeg_progress=(); mkvmerge_progress=(-q)
@@ -412,8 +559,10 @@ verify_output() {
   return 1
 }
 
-processed=0; unchanged=0; hardlinked=0; failed=0
+processed=0; unchanged=0; below_min=0; hardlinked=0; failed=0
 
+exec {find_fd}< <(find "$SRC" -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' \) -print0)
+find_pid=$!
 while IFS= read -r -d '' f; do
   # Keeps the lock file young for systemd-tmpfiles aging during long runs (best effort).
   touch -c -- "$lock" 2>/dev/null || true
@@ -435,7 +584,13 @@ while IFS= read -r -d '' f; do
   # Decide per subtitle track in bash and select by ID, so counting and the remux
   # selection can never disagree.
   # Probe into a variable first: a process substitution would hide the exit status.
-  if ! probe="$(probe_subtitles "$kind" "$f")"; then
+  # Its messages (e.g. ffprobe warnings) name no file, so they are re-printed with it.
+  probe_rc=0
+  probe="$(probe_subtitles "$kind" "$f" 2>"$probe_err")" || probe_rc=$?
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    echo "      note: $rel: $line" >&2
+  done <"$probe_err"
+  if (( probe_rc != 0 )); then
     echo "FAIL  $rel  (unreadable, probe failed)" >&2
     failed=$((failed + 1))
     continue
@@ -457,6 +612,13 @@ while IFS= read -r -d '' f; do
   # Nothing to remove (no subtitles, or only wanted ones) -> leave file alone
   if (( total == keep )); then
     unchanged=$((unchanged + 1))
+    continue
+  fi
+
+  if (( total - keep < MIN_REMOVE )); then
+    s=s; (( total - keep == 1 )) && s=""
+    echo "SKIP  $rel  ($((total - keep)) unwanted track$s, below --min-remove $MIN_REMOVE)"
+    below_min=$((below_min + 1))
     continue
   fi
 
@@ -545,14 +707,16 @@ while IFS= read -r -d '' f; do
     cleanup; tmp=""; part=""; new_backup=""; backup_dest=""
     failed=$((failed + 1))
   fi
-done < <(find "$SRC" -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' \) -print0)
+done <&"$find_fd"
 
-# $! is the find process here: nothing in the loop starts a background job or a
-# process substitution. find already printed the reason (e.g. permission denied).
-if ! wait "$!"; then
+# bash < 5.1 can wait only for the newest process substitution; nothing in the loop starts
+# one. find already printed the reason (e.g. permission denied).
+if ! wait "$find_pid"; then
   echo "FAIL  (find could not read the whole library; files there were not checked)" >&2
   failed=$((failed + 1))
 fi
+find_pid=""
+exec {find_fd}<&-
 
 echo
 echo "Summary:"
@@ -562,6 +726,7 @@ else
   echo "  processed:               $processed"
 fi
 echo "  already clean (skipped): $unchanged"
+(( MIN_REMOVE > 1 )) && echo "  skipped (< min-remove):  $below_min"
 echo "  skipped (hard-linked):   $hardlinked"
 echo "  failed:                  $failed"
 
