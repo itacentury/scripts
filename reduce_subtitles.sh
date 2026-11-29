@@ -171,10 +171,11 @@ finish_log() {   # <exit status>
   echo "=== $(date '+%F %T') end: exit status $1"
   # Closing the pipes ends the loggers; wait so their last lines appear before the prompt.
   # bash < 5.1 cannot wait for an earlier process substitution, so the loggers are
-  # awaited via the shared lock they inherited on fd 7: the exclusive lock (a new open
-  # of the file) is granted once every copy of fd 7 is closed, i.e. tee and sed are done.
-  exec 1>&3 2>&4 7>&-
-  flock -x -w 10 "$LOG_FILE" true 2>/dev/null || true
+  # awaited via the shared lock they inherited on fd 7 (a private temp file): the
+  # exclusive lock is granted once tee and sed, the only holders, are done.
+  exec 1>&3 2>&4
+  flock -x -w 10 "$log_lock" true 2>/dev/null || true
+  rm -f -- "$log_lock"
   logging=0
 }
 default_log=0
@@ -204,11 +205,14 @@ if (( ! NO_LOG )); then
             { tee --output-error=warn /dev/fd/5 >&"$2"; } 5>&1 |
               sed -u "s/\r\$//; s/.*\r//" >>"$1"'
   # stderr logger first, so it does not hold the stdout pipe open.
-  # Taken before the loggers start, so they all inherit it (see finish_log).
-  exec 7>>"$LOG_FILE"
+  # A private lock file, shared-locked before the loggers start so they inherit it
+  # (see finish_log); closed again here so other children do not hold it.
+  log_lock="$(mktemp)"
+  exec 7>"$log_lock"
   flock -s 7
   exec 2> >(exec sh -c "$log_sink" sh "$LOG_FILE" 4)
   exec > >(exec sh -c "$log_sink" sh "$LOG_FILE" 3)
+  exec 7>&-
   logging=1
   # Replaced by on_exit (which calls finish_log) once the main setup is done.
   trap 'finish_log $?' EXIT
