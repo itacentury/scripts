@@ -182,7 +182,7 @@ finish_log() {   # <exit status>
   rm -f -- "$log_lock"
   logging=0
 }
-default_log=0
+default_log=0; log_created=0
 if (( ! NO_LOG )); then
   if [[ -z "$LOG_FILE" ]]; then
     default_log=1
@@ -190,7 +190,12 @@ if (( ! NO_LOG )); then
     (( DRY_RUN )) && LOG_FILE+="_dry-run"
     LOG_FILE+=".log"
   fi
-  if ! { mkdir -p -- "$(dirname -- "$LOG_FILE")" && : >>"$LOG_FILE"; } 2>/dev/null; then
+  if mkdir -p -- "$(dirname -- "$LOG_FILE")" 2>/dev/null; then
+    # noclobber makes the create atomic: two runs in the same second share one default
+    # name, and only the run that created the file may delete it (see the lock below).
+    (set -C; : >"$LOG_FILE") 2>/dev/null && log_created=1
+  fi
+  if ! { : >>"$LOG_FILE"; } 2>/dev/null; then
     (( default_log )) || { echo "Error: cannot write log file '$LOG_FILE'." >&2; exit 1; }
     # The default location may be read-only (system install, other user); not fatal.
     echo "Warning: cannot write log file '$LOG_FILE'; continuing without a log" \
@@ -366,8 +371,12 @@ lock="$LOCK_FILE"
   || { echo "Error: cannot open lock file '$lock' (check its owner/mode, or use --lock-file)." >&2; exit 1; }
 if ! flock -n 9; then
   echo "Error: another run is active (lock: $lock)." >&2
-  # A default log holding only this message would push real logs out later.
-  if (( default_log && ! NO_LOG )); then finish_log 1; rm -f -- "$LOG_FILE"; fi
+  # A default log holding only this message would push real logs out later. Removed only
+  # if this run created it, else it is the active run's log (started in the same second).
+  if (( default_log && ! NO_LOG )); then
+    finish_log 1
+    (( ! log_created )) || rm -f -- "$LOG_FILE"
+  fi
   exit 1
 fi
 
