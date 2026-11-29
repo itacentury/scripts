@@ -579,6 +579,8 @@ while IFS= read -r -d '' f; do
   fi
 
   if (( total - keep < MIN_REMOVE )); then
+    s=s; (( total - keep == 1 )) && s=""
+    echo "SKIP  $rel  ($((total - keep)) unwanted track$s, below --min-remove $MIN_REMOVE)"
     below_min=$((below_min + 1))
     continue
   fi
