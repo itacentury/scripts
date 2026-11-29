@@ -38,13 +38,16 @@
 #       on the next run.
 #
 # Usage:
-#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
-#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
+#   ./reduce_subtitles.sh [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
+#   ./reduce_subtitles.sh [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
 #
 # Options:
 #   -n, --dry-run         only list what would be changed, change nothing
 #   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
 #                         default: "ger eng"
+#   -m, --min-remove N    only process files with at least N unwanted subtitle tracks
+#                         (default 1); remuxing rewrites the whole file, so a higher value
+#                         skips files where only a few small tracks would go
 #   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
 #   -H, --break-hardlinks also process files with other hard links (breaks those links)
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
@@ -72,6 +75,7 @@ set -euo pipefail
   || { echo "Error: bash >= 4.4 required." >&2; exit 1; }
 
 KEEP_LANGS="ger eng"
+MIN_REMOVE=1
 DRY_RUN=0
 NO_BACKUP=0
 BREAK_HARDLINKS=0
@@ -83,14 +87,16 @@ TMP_SUFFIX=.reduce-subs.tmp
 
 usage() {
   cat <<EOF
-Usage: $0 [-n] [-k LANGS] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
-       $0 [-n] [-k LANGS] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
+Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
+       $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
   -n, --dry-run         only list what would be changed, change nothing
   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
                         default: "ger eng"
                         ISO 639-1/-2 codes are equivalent ("de" = "deu" = "ger", also
                         matches "de-AT"); a code with subtag ("pt-BR") matches only exactly;
                         3-letter codes outside ISO 639-2 print a warning
+  -m, --min-remove N    only process files with at least N unwanted subtitle tracks
+                        (default 1)
   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
   -H, --break-hardlinks also process files with other hard links (breaks those links)
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
@@ -109,6 +115,10 @@ while (( $# )); do
       (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
       KEEP_LANGS="$2"; shift 2 ;;
     --keep=*)     KEEP_LANGS="${1#*=}"; shift ;;
+    -m|--min-remove)
+      (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
+      MIN_REMOVE="$2"; shift 2 ;;
+    --min-remove=*) MIN_REMOVE="${1#*=}"; shift ;;
     -B|--no-backup) NO_BACKUP=1; shift ;;
     -H|--break-hardlinks) BREAK_HARDLINKS=1; shift ;;
     -l|--lock-file)
@@ -126,6 +136,9 @@ while (( $# )); do
     *)            break ;;
   esac
 done
+
+[[ "$MIN_REMOVE" =~ ^[1-9][0-9]*$ ]] \
+  || { echo "Error: --min-remove needs a positive integer." >&2; exit 1; }
 
 if [[ $# -ne $(( NO_BACKUP ? 1 : 2 )) ]]; then
   usage >&2
@@ -279,6 +292,8 @@ for l in "${keep_langs[@]}"; do
   fi
 done
 echo "Keeping subtitles: ${keep_langs[*]:-(none, all subtitles will be removed)}"
+(( MIN_REMOVE > 1 )) \
+  && echo "Min. tracks to remove: $MIN_REMOVE (files with fewer unwanted tracks are skipped)"
 (( NO_BACKUP )) && echo "Backups: disabled (originals are replaced without a copy)"
 (( BREAK_HARDLINKS )) && echo "Hard-linked files: processed (links to them will be broken)"
 
@@ -475,7 +490,7 @@ verify_output() {
   return 1
 }
 
-processed=0; unchanged=0; hardlinked=0; failed=0
+processed=0; unchanged=0; below_min=0; hardlinked=0; failed=0
 
 while IFS= read -r -d '' f; do
   # Keeps the lock file young for systemd-tmpfiles aging during long runs (best effort).
@@ -526,6 +541,11 @@ while IFS= read -r -d '' f; do
   # Nothing to remove (no subtitles, or only wanted ones) -> leave file alone
   if (( total == keep )); then
     unchanged=$((unchanged + 1))
+    continue
+  fi
+
+  if (( total - keep < MIN_REMOVE )); then
+    below_min=$((below_min + 1))
     continue
   fi
 
@@ -632,6 +652,7 @@ else
   echo "  processed:               $processed"
 fi
 echo "  already clean (skipped): $unchanged"
+(( MIN_REMOVE > 1 )) && echo "  skipped (< min-remove):  $below_min"
 echo "  skipped (hard-linked):   $hardlinked"
 echo "  failed:                  $failed"
 
