@@ -38,8 +38,8 @@
 #       on the next run.
 #
 # Usage:
-#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] [-H] <library_dir> <backup_dir>
-#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] [-H] -B <library_dir>
+#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
+#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
 #
 # Options:
 #   -n, --dry-run         only list what would be changed, change nothing
@@ -48,6 +48,10 @@
 #   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
 #   -H, --break-hardlinks also process files with other hard links (breaks those links)
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
+#   -L, --log-file PATH   also write all output to PATH (appended)
+#                         default: logs/reduce_subtitles_<date>_<time>[_dry-run].log
+#                         next to this script
+#       --no-log          write no log file
 #   -h, --help            show usage
 # No environment variables are read; all configuration is done via options.
 #
@@ -72,13 +76,15 @@ DRY_RUN=0
 NO_BACKUP=0
 BREAK_HARDLINKS=0
 LOCK_FILE=/tmp/reduce_subtitles.lock
+LOG_FILE=""
+NO_LOG=0
 # Script-specific, so the stale cleanup never deletes another tool's temp file.
 TMP_SUFFIX=.reduce-subs.tmp
 
 usage() {
   cat <<EOF
-Usage: $0 [-n] [-k LANGS] [-l PATH] [-H] <library_dir> <backup_dir>
-       $0 [-n] [-k LANGS] [-l PATH] [-H] -B <library_dir>
+Usage: $0 [-n] [-k LANGS] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
+       $0 [-n] [-k LANGS] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
   -n, --dry-run         only list what would be changed, change nothing
   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
                         default: "ger eng"
@@ -88,10 +94,14 @@ Usage: $0 [-n] [-k LANGS] [-l PATH] [-H] <library_dir> <backup_dir>
   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
   -H, --break-hardlinks also process files with other hard links (breaks those links)
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
+  -L, --log-file PATH   also write all output to PATH (appended); default:
+                        logs/reduce_subtitles_<date>_<time>[_dry-run].log next to this script
+      --no-log          write no log file
   -h, --help            show this help
 EOF
 }
 
+orig_args=("$@")
 while (( $# )); do
   case "$1" in
     -n|--dry-run) DRY_RUN=1; shift ;;
@@ -105,6 +115,11 @@ while (( $# )); do
       (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
       LOCK_FILE="$2"; shift 2 ;;
     --lock-file=*) LOCK_FILE="${1#*=}"; shift ;;
+    -L|--log-file)
+      (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
+      LOG_FILE="$2"; shift 2 ;;
+    --log-file=*) LOG_FILE="${1#*=}"; shift ;;
+    --no-log)     NO_LOG=1; shift ;;
     -h|--help)    usage; exit 0 ;;
     --)           shift; break ;;
     -*)           echo "Error: unknown option '$1'." >&2; usage >&2; exit 1 ;;
@@ -120,6 +135,43 @@ fi
 for cmd in ffmpeg ffprobe mkvmerge jq flock realpath; do
   command -v "$cmd" >/dev/null || { echo "Error: '$cmd' not found." >&2; exit 1; }
 done
+
+# Checked before the log redirect below turns stderr into a pipe.
+interactive=0
+[[ -t 2 ]] && interactive=1
+
+# All further output also goes to the log file. Set up before the lock fd 9 is opened, so
+# the logger never holds the lock. The logger ignores INT/TERM/HUP, so it still records
+# "Aborted." on Ctrl-C; sed keeps only the final state of \r progress lines.
+log_pid=""
+finish_log() {   # <exit status>
+  [[ -n "$log_pid" ]] || return 0
+  echo "=== $(date '+%F %T') end: exit status $1"
+  # Closing the pipe ends the logger; wait so its last lines appear before the prompt.
+  exec 1>&3 2>&4
+  wait "$log_pid" 2>/dev/null || true
+  log_pid=""
+}
+if (( ! NO_LOG )); then
+  if [[ -z "$LOG_FILE" ]]; then
+    LOG_FILE="$(dirname -- "$(realpath -- "$0")")/logs/reduce_subtitles_$(date +%F_%H-%M-%S)"
+    (( DRY_RUN )) && LOG_FILE+="_dry-run"
+    LOG_FILE+=".log"
+  fi
+  { mkdir -p -- "$(dirname -- "$LOG_FILE")" && : >>"$LOG_FILE"; } 2>/dev/null \
+    || { echo "Error: cannot write log file '$LOG_FILE'." >&2; exit 1; }
+  exec 3>&1 4>&2
+  # A separate sh: bash does not keep trap '' INT for commands run from a process substitution.
+  exec > >(exec sh -c 'trap "" INT TERM HUP
+                       tee --output-error=warn /dev/fd/3 | sed -u "s/\r\$//; s/.*\r//" >>"$1"' \
+                    sh "$LOG_FILE") 2>&1
+  log_pid=$!
+  # Replaced by on_exit (which calls finish_log) once the main setup is done.
+  trap 'finish_log $?' EXIT
+  cmdline="$(printf "%q " "$0" "${orig_args[@]}")"
+  echo "=== $(date "+%F %T") start: ${cmdline% }"
+  echo "Log file: $LOG_FILE"
+fi
 
 # Language tags are normalised to ISO 639-2/B, the form mkvmerge reports; ffprobe returns
 # whatever 3-letter code an MP4 stores (B or T). These are all 20 T codes that differ from B.
@@ -275,8 +327,10 @@ cleanup() {
 }
 # cleanup also runs after a failed pass; this runs only once, at exit.
 on_exit() {
+  local rc=$?
   cleanup
   rm -f -- "$probe_err"
+  finish_log "$rc"
 }
 trap on_exit EXIT
 trap 'echo; echo "Aborted." >&2; exit 130' INT
@@ -325,7 +379,7 @@ DURATION_TOLERANCE=2
 FREE_SPACE_MARGIN=$((64 * 1024 * 1024))
 
 # Progress output only on interactive runs.
-if [[ -t 2 ]]; then
+if (( interactive )); then
   ffmpeg_progress=(-stats); mkvmerge_progress=()
 else
   ffmpeg_progress=(); mkvmerge_progress=(-q)
@@ -562,8 +616,9 @@ while IFS= read -r -d '' f; do
   fi
 done < <(find "$SRC" -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' \) -print0)
 
-# $! is the find process here: nothing in the loop starts a background job or a
-# process substitution. find already printed the reason (e.g. permission denied).
+# $! is the find process here: it replaced the logger's $!, and nothing in the loop starts
+# a background job or a process substitution. find already printed the reason (e.g.
+# permission denied).
 if ! wait "$!"; then
   echo "FAIL  (find could not read the whole library; files there were not checked)" >&2
   failed=$((failed + 1))
