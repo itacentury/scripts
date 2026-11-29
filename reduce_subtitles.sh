@@ -12,6 +12,9 @@
 #          chapters are rewritten from the chapter metadata.
 #          MP4s with a timecode track make ffmpeg/ffprobe print "Valid timecode frame rate
 #          must be specified"; this is harmless, the output is still correct.
+#          Likewise "Referenced QT chapter track not found" (an MP4 points to a chapter track
+#          that does not exist) is harmless. Messages from probing a file are printed as
+#          "note: <file>: <message>".
 # Note: an MKV track without a language element is English by Matroska definition
 #       (mkvmerge reports "eng"), so it is kept when English is in the --keep list.
 # Language codes: ISO 639-1, 639-2/B, 639-2/T or BCP 47 are accepted and normalised, so
@@ -260,6 +263,7 @@ flock -n 9 || { echo "Error: another run is active (lock: $lock)." >&2; exit 1; 
 [[ "$DRY_RUN" == "1" || -z "$BACKUP" ]] || mkdir -p -- "$BACKUP"
 
 tmp=""; part=""; new_backup=""; backup_dest=""
+probe_err="$(mktemp)"
 cleanup() {
   # A backup from this pass is redundant only before the swap (tmp still there).
   if [[ -n "$new_backup" && -n "$tmp" && -e "$tmp" ]]; then rm -f -- "$new_backup"; fi
@@ -269,7 +273,12 @@ cleanup() {
   [[ -n "$backup_dest" ]] && prune_backup_dirs "$backup_dest"
   return 0
 }
-trap cleanup EXIT
+# cleanup also runs after a failed pass; this runs only once, at exit.
+on_exit() {
+  cleanup
+  rm -f -- "$probe_err"
+}
+trap on_exit EXIT
 trap 'echo; echo "Aborted." >&2; exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
@@ -435,7 +444,13 @@ while IFS= read -r -d '' f; do
   # Decide per subtitle track in bash and select by ID, so counting and the remux
   # selection can never disagree.
   # Probe into a variable first: a process substitution would hide the exit status.
-  if ! probe="$(probe_subtitles "$kind" "$f")"; then
+  # Its messages (e.g. ffprobe warnings) name no file, so they are re-printed with it.
+  probe_rc=0
+  probe="$(probe_subtitles "$kind" "$f" 2>"$probe_err")" || probe_rc=$?
+  while IFS= read -r line; do
+    echo "      note: $rel: $line" >&2
+  done <"$probe_err"
+  if (( probe_rc != 0 )); then
     echo "FAIL  $rel  (unreadable, probe failed)" >&2
     failed=$((failed + 1))
     continue
