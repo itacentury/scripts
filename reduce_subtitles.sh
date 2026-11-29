@@ -53,7 +53,7 @@
 #   -H, --break-hardlinks also process files with other hard links (breaks those links)
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
 #   -L, --log-file PATH   also write all output to PATH (appended)
-#                         default: logs/reduce_subtitles_<date>_<time>[_dry-run].log
+#                         default: logs/reduce_subtitles_<date>_<time>_<pid>[_dry-run].log
 #                         next to this script (the newest LOG_KEEP real-run and
 #                         LOG_KEEP dry-run logs are kept, see -h; pruned by real runs
 #                         only; a run blocked by the lock keeps none; if that folder is
@@ -110,10 +110,10 @@ Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir>
   -H, --break-hardlinks also process files with other hard links (breaks those links)
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
   -L, --log-file PATH   also write all output to PATH (appended); default:
-                        logs/reduce_subtitles_<date>_<time>[_dry-run].log next to this script
-                        (newest $LOG_KEEP real-run and $LOG_KEEP dry-run logs kept, pruned by real
-                        runs only; a run blocked by the lock keeps none; not
-                        writable = warning, no log);
+                        logs/reduce_subtitles_<date>_<time>_<pid>[_dry-run].log next to this
+                        script (newest $LOG_KEEP real-run and $LOG_KEEP dry-run logs kept,
+                        pruned by real runs only; a run blocked by the lock keeps none;
+                        not writable = warning, no log);
                         in the log, stdout and stderr lines may be slightly out of order
       --no-log          write no log file (the last of -L and --no-log wins)
   -h, --help            show this help
@@ -182,20 +182,16 @@ finish_log() {   # <exit status>
   rm -f -- "$log_lock"
   logging=0
 }
-default_log=0; log_created=0
+default_log=0
 if (( ! NO_LOG )); then
   if [[ -z "$LOG_FILE" ]]; then
     default_log=1
-    LOG_FILE="$(dirname -- "$(realpath -- "$0")")/logs/reduce_subtitles_$(date +%F_%H-%M-%S)"
+    # The PID keeps runs started in the same second from sharing (and deleting) one log.
+    LOG_FILE="$(dirname -- "$(realpath -- "$0")")/logs/reduce_subtitles_$(date +%F_%H-%M-%S)_$$"
     (( DRY_RUN )) && LOG_FILE+="_dry-run"
     LOG_FILE+=".log"
   fi
-  if mkdir -p -- "$(dirname -- "$LOG_FILE")" 2>/dev/null; then
-    # noclobber makes the create atomic: two runs in the same second share one default
-    # name, and only the run that created the file may delete it (see the lock below).
-    (set -C; : >"$LOG_FILE") 2>/dev/null && log_created=1
-  fi
-  if ! { : >>"$LOG_FILE"; } 2>/dev/null; then
+  if ! { mkdir -p -- "$(dirname -- "$LOG_FILE")" && : >>"$LOG_FILE"; } 2>/dev/null; then
     (( default_log )) || { echo "Error: cannot write log file '$LOG_FILE'." >&2; exit 1; }
     # The default location may be read-only (system install, other user); not fatal.
     echo "Warning: cannot write log file '$LOG_FILE'; continuing without a log" \
@@ -371,12 +367,8 @@ lock="$LOCK_FILE"
   || { echo "Error: cannot open lock file '$lock' (check its owner/mode, or use --lock-file)." >&2; exit 1; }
 if ! flock -n 9; then
   echo "Error: another run is active (lock: $lock)." >&2
-  # A default log holding only this message would push real logs out later. Removed only
-  # if this run created it, else it is the active run's log (started in the same second).
-  if (( default_log && ! NO_LOG )); then
-    finish_log 1
-    (( ! log_created )) || rm -f -- "$LOG_FILE"
-  fi
+  # A default log holding only this message would push real logs out later.
+  if (( default_log && ! NO_LOG )); then finish_log 1; rm -f -- "$LOG_FILE"; fi
   exit 1
 fi
 
