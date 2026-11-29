@@ -17,7 +17,8 @@
 # Language codes: ISO 639-1, 639-2/B, 639-2/T or BCP 47 are accepted and normalised, so
 #       "de", "deu" and "ger" are the same and also match regional tags like "de-AT".
 #       A code with a subtag (e.g. "pt-BR") matches only that exact tag, which only MKV
-#       files can carry (MP4 stores plain 3-letter codes).
+#       files can carry (MP4 stores plain 3-letter codes). An unknown 2-letter code is an
+#       error; a 3-letter code outside ISO 639-2 (e.g. "yue" or a typo) gives a warning.
 # Files that already contain only wanted subtitles (or none) are left untouched.
 # A rewritten file keeps the original's owner, group and mode, but not its xattrs or ACLs
 # (e.g. SELinux labels, NAS ACLs); its mtime becomes the time of the run.
@@ -76,7 +77,8 @@ Usage: $0 [-n] [-k LANGS] [-l PATH] [-H] <library_dir> <backup_dir>
   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
                         default: "ger eng"
                         ISO 639-1/-2 codes are equivalent ("de" = "deu" = "ger", also
-                        matches "de-AT"); a code with subtag ("pt-BR") matches only exactly
+                        matches "de-AT"); a code with subtag ("pt-BR") matches only exactly;
+                        3-letter codes outside ISO 639-2 print a warning
   -B, --no-backup      keep no backup of the originals (no <backup_dir> argument)
   -H, --break-hardlinks also process files with other hard links (breaks those links)
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
@@ -145,6 +147,47 @@ declare -A lang_1to2=(
   [uz]=uzb [ve]=ven [vi]=vie [vo]=vol [wa]=wln [wo]=wol [xh]=xho [yi]=yid [yo]=yor
   [za]=zha [zh]=chi [zu]=zul
 )
+# ISO 639-2/B codes as listed by mkvmerge; the reserved range qaa-qtz is matched separately.
+lang_639_2=" \
+  aar abk ace ach ada ady afa afh afr ain aka akk alb
+  ale alg alt amh ang anp apa ara arc arg arm arn arp
+  art arw asm ast ath aus ava ave awa aym aze bad bai
+  bak bal bam ban baq bas bat bej bel bem ben ber bho
+  bih bik bin bis bla bnt bos bra bre btk bua bug bul
+  bur byn cad cai car cat cau ceb cel cha chb che chg
+  chi chk chm chn cho chp chr chu chv chy cmc cnr cop
+  cor cos cpe cpf cpp cre crh crp csb cus cze dak dan
+  dar day del den dgr din div doi dra dsb dua dum dut
+  dyu dzo efi egy eka elx eng enm epo est ewe ewo fan
+  fao fat fij fil fin fiu fon fre frm fro frr frs fry
+  ful fur gaa gay gba gem geo ger gez gil gla gle glg
+  glv gmh goh gon gor got grb grc gre grn gsw guj gwi
+  hai hat hau haw heb her hil him hin hit hmn hmo hrv
+  hsb hun hup iba ibo ice ido iii ijo iku ile ilo ina
+  inc ind ine inh ipk ira iro ita jav jbo jpn jpr jrb
+  kaa kab kac kal kam kan kar kas kau kaw kaz kbd kha
+  khi khm kho kik kin kir kmb kok kom kon kor kos kpe
+  krc krl kro kru kua kum kur kut lad lah lam lao lat
+  lav lez lim lin lit lol loz ltz lua lub lug lui lun
+  luo lus mac mad mag mah mai mak mal man mao map mar
+  mas may mdf mdr men mga mic min mis mkh mlg mlt mnc
+  mni mno moh mon mos mul mun mus mwl mwr myn myv nah
+  nai nap nau nav nbl nde ndo nds nep new nia nic niu
+  nno nob nog non nor nqo nso nub nwc nya nym nyn nyo
+  nzi oci oji ori orm osa oss ota oto paa pag pal pam
+  pan pap pau peo per phi phn pli pol pon por pra pro
+  pus que raj rap rar roa roh rom rum run rup rus sad
+  sag sah sai sal sam san sas sat scn sco sel sem sga
+  sgn shn sid sin sio sit sla slo slv sma sme smi smj
+  smn smo sms sna snd snk sog som son sot spa srd srn
+  srp srr ssa ssw suk sun sus sux swa swe syc syr tah
+  tai tam tat tel tem ter tet tgk tgl tha tib tig tir
+  tiv tkl tlh tli tmh tog ton tpi tsi tsn tso tuk tum
+  tup tur tut tvl twi tyv udm uga uig ukr umb und urd
+  uzb vai ven vie vol vot wak wal war was wel wen wln
+  wol xal xho yao yap yid yor ypk zap zbl zen zgh zha
+  znd zul zun zxx zza "
+lang_639_2="${lang_639_2//$'\n'/ }"
 
 # Prints the canonical key of tag $1: primary subtag, lowercased, as ISO 639-2/B.
 lang_key() {
@@ -161,8 +204,15 @@ IFS=$', \t' read -ra keep_langs <<< "$KEEP_LANGS"
 for l in "${keep_langs[@]}"; do
   [[ "$l" =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]+)*$ ]] \
     || { echo "Error: invalid language code '$l'." >&2; exit 1; }
-  if [[ ${#l} == 2 && -z "${lang_1to2[${l,,}]:-}" ]]; then
+  p="${l%%-*}"
+  p="${p,,}"
+  if [[ ${#p} == 2 && -z "${lang_1to2[$p]:-}" ]]; then
     echo "Error: unknown language code '$l'." >&2; exit 1
+  fi
+  p="${lang_t2b[$p]:-$p}"
+  if [[ ${#p} == 3 && "$lang_639_2" != *" $p "* && "$p" != q[a-t][a-z] ]]; then
+    echo "Warning: '$l' is not an ISO 639-2 code; it can only match an MKV language_ietf" \
+         "tag (typo?)." >&2
   fi
   if [[ "$l" == *-* ]]; then
     keep_set["${l,,}"]=1
