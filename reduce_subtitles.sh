@@ -6,12 +6,12 @@
 # All other file types in the library are ignored.
 # Remuxes only (no re-encoding, no quality loss): mkvmerge for MKV, ffmpeg for MP4/M4V.
 # Keeps: all video, all audio, attachments (fonts), chapters, metadata,
-#        and subtitle tracks whose language is listed in KEEP_LANGS.
+#        and subtitle tracks whose language is in the --keep list.
 # Removes: every other subtitle track, including ones tagged "und" (undefined),
 #          and data tracks (timecode, QuickTime chapter text) in MP4/M4V;
 #          chapters are rewritten from the chapter metadata.
 # Note: an MKV track without a language element is English by Matroska definition
-#       (mkvmerge reports "eng"), so it is kept when English is in KEEP_LANGS.
+#       (mkvmerge reports "eng"), so it is kept when English is in the --keep list.
 # Files that already contain only wanted subtitles (or none) are left untouched.
 # Originals are moved to a backup directory (keeping the folder structure), unless
 # --no-backup is given: then originals are replaced (still only after a successful check).
@@ -19,17 +19,17 @@
 #       leaves a backup of an unchanged file; it blocks that file until removed by hand.
 #
 # Usage:
-#   ./reduce_subtitles.sh [-n] [-k LANGS] <library_dir> <backup_dir>
-#   ./reduce_subtitles.sh [-n] [-k LANGS] -B <library_dir>
+#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] <library_dir> <backup_dir>
+#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] -B <library_dir>
 #
 # Options:
-#   -n, --dry-run      only list what would be changed, change nothing
-#   -k, --keep LANGS   space- or comma-separated subtitle languages to keep (empty = remove all)
-#                      default: "ger deu de eng en"
-#   -B, --no-backup    keep no backup of the originals (no <backup_dir> argument)
-#   -h, --help         show usage
-# The environment variables DRY_RUN=1 and KEEP_LANGS still work as defaults;
-# options override them. LOCK_FILE overrides the lock path (default /tmp/reduce_subtitles.lock).
+#   -n, --dry-run         only list what would be changed, change nothing
+#   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
+#                         default: "ger deu de eng en"
+#   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
+#   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
+#   -h, --help            show usage
+# No environment variables are read; all configuration is done via options.
 #
 # Exit status: 0 = all files ok, 1 = at least one file failed or a usage/setup error.
 #
@@ -47,19 +47,21 @@ set -euo pipefail
 (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )) \
   || { echo "Error: bash >= 4.4 required." >&2; exit 1; }
 
-KEEP_LANGS="${KEEP_LANGS-ger deu de eng en}"
-DRY_RUN="${DRY_RUN:-0}"
+KEEP_LANGS="ger deu de eng en"
+DRY_RUN=0
 NO_BACKUP=0
+LOCK_FILE=/tmp/reduce_subtitles.lock
 
 usage() {
   cat <<EOF
-Usage: $0 [-n] [-k LANGS] <library_dir> <backup_dir>
-       $0 [-n] [-k LANGS] -B <library_dir>
-  -n, --dry-run      only list what would be changed, change nothing
-  -k, --keep LANGS   space- or comma-separated subtitle languages to keep (empty = remove all)
-                     default: "ger deu de eng en"
-  -B, --no-backup    keep no backup of the originals (no <backup_dir> argument)
-  -h, --help         show this help
+Usage: $0 [-n] [-k LANGS] [-l PATH] <library_dir> <backup_dir>
+       $0 [-n] [-k LANGS] [-l PATH] -B <library_dir>
+  -n, --dry-run         only list what would be changed, change nothing
+  -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
+                        default: "ger deu de eng en"
+  -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
+  -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
+  -h, --help            show this help
 EOF
 }
 
@@ -71,6 +73,10 @@ while (( $# )); do
       KEEP_LANGS="$2"; shift 2 ;;
     --keep=*)     KEEP_LANGS="${1#*=}"; shift ;;
     -B|--no-backup) NO_BACKUP=1; shift ;;
+    -l|--lock-file)
+      (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
+      LOCK_FILE="$2"; shift 2 ;;
+    --lock-file=*) LOCK_FILE="${1#*=}"; shift ;;
     -h|--help)    usage; exit 0 ;;
     --)           shift; break ;;
     -*)           echo "Error: unknown option '$1'." >&2; usage >&2; exit 1 ;;
@@ -117,12 +123,12 @@ fi
 # One global lock file on local disk: flock on an NFS library dir would need a write fd,
 # and a global lock also blocks overlapping runs (e.g. /media/tv and /media/tv/Show).
 # Opened read-only, so runs as other users can share it (fs.protected_regular); created
-# with mode 644 regardless of the caller's umask. Set LOCK_FILE to a shared path when runs
-# may see different /tmp directories (e.g. a systemd service with PrivateTmp=).
-lock="${LOCK_FILE:-/tmp/reduce_subtitles.lock}"
+# with mode 644 regardless of the caller's umask. Use --lock-file with a shared path when
+# runs may see different /tmp directories (e.g. a systemd service with PrivateTmp=).
+lock="$LOCK_FILE"
 [[ -e "$lock" ]] || (umask 022; : >>"$lock") 2>/dev/null || true
 { exec 9<"$lock"; } 2>/dev/null \
-  || { echo "Error: cannot open lock file '$lock' (check its owner/mode, or set LOCK_FILE)." >&2; exit 1; }
+  || { echo "Error: cannot open lock file '$lock' (check its owner/mode, or use --lock-file)." >&2; exit 1; }
 flock -n 9 || { echo "Error: another run is active (lock: $lock)." >&2; exit 1; }
 
 [[ "$DRY_RUN" == "1" || -z "$BACKUP" ]] || mkdir -p -- "$BACKUP"
