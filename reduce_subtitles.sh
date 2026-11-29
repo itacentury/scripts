@@ -53,9 +53,10 @@
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
 #   -L, --log-file PATH   also write all output to PATH (appended)
 #                         default: logs/reduce_subtitles_<date>_<time>[_dry-run].log
-#                         next to this script (the newest 30 are kept; if that folder
-#                         is not writable, the run continues without a log with a
-#                         warning); stdout and stderr stay separate, so in the log
+#                         next to this script (the newest 30 real-run and 30 dry-run
+#                         logs are kept; a run blocked by the lock keeps none; if that
+#                         folder is not writable, the run continues without a log with
+#                         a warning); stdout and stderr stay separate, so in the log
 #                         their lines may be slightly out of order
 #       --no-log          write no log file (the last of -L and --no-log wins)
 #   -h, --help            show usage
@@ -86,7 +87,7 @@ BREAK_HARDLINKS=0
 LOCK_FILE=/tmp/reduce_subtitles.lock
 LOG_FILE=""
 NO_LOG=0
-LOG_KEEP=30   # newest default log files kept (the current one included)
+LOG_KEEP=30   # newest default log files kept per kind, real or dry run (current included)
 # Script-specific, so the stale cleanup never deletes another tool's temp file.
 TMP_SUFFIX=.reduce-subs.tmp
 
@@ -107,7 +108,8 @@ Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir>
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
   -L, --log-file PATH   also write all output to PATH (appended); default:
                         logs/reduce_subtitles_<date>_<time>[_dry-run].log next to this script
-                        (newest 30 kept; not writable = warning, no log);
+                        (newest 30 real-run and 30 dry-run logs kept; a run blocked
+                        by the lock keeps none; not writable = warning, no log);
                         in the log, stdout and stderr lines may be slightly out of order
       --no-log          write no log file (the last of -L and --no-log wins)
   -h, --help            show this help
@@ -189,14 +191,6 @@ if (( ! NO_LOG )); then
     echo "Warning: cannot write log file '$LOG_FILE'; continuing without a log" \
          "(use -L PATH or --no-log)." >&2
     NO_LOG=1
-  fi
-fi
-if (( ! NO_LOG && default_log )); then
-  # Names start with the date, so glob order is oldest first. Only the script's own log
-  # folder is pruned, never a directory given with -L.
-  old_logs=("$(dirname -- "$LOG_FILE")"/reduce_subtitles_*.log)
-  if (( ${#old_logs[@]} > LOG_KEEP )); then
-    rm -f -- "${old_logs[@]:0:${#old_logs[@]}-LOG_KEEP}" 2>/dev/null || true
   fi
 fi
 if (( ! NO_LOG )); then
@@ -362,7 +356,26 @@ lock="$LOCK_FILE"
 [[ -e "$lock" ]] || (umask 022; : >>"$lock") 2>/dev/null || true
 { exec 9<"$lock"; } 2>/dev/null \
   || { echo "Error: cannot open lock file '$lock' (check its owner/mode, or use --lock-file)." >&2; exit 1; }
-flock -n 9 || { echo "Error: another run is active (lock: $lock)." >&2; exit 1; }
+if ! flock -n 9; then
+  echo "Error: another run is active (lock: $lock)." >&2
+  # A default log holding only this message would push real logs out later.
+  if (( default_log && ! NO_LOG )); then finish_log 1; rm -f -- "$LOG_FILE"; fi
+  exit 1
+fi
+
+if (( ! NO_LOG && default_log )); then
+  # Pruned only under the lock, so no other run can remove the log of the run in progress.
+  # Names start with the date, so glob order is oldest first. Dry and real runs are kept
+  # separately. Only the script's own log folder is pruned, never a directory given with -L.
+  old_logs=()
+  for f in "$(dirname -- "$LOG_FILE")"/reduce_subtitles_*.log; do
+    [[ "$f" == *_dry-run.log ]] && is_dry=1 || is_dry=0
+    (( is_dry == DRY_RUN )) && old_logs+=("$f")
+  done
+  if (( ${#old_logs[@]} > LOG_KEEP )); then
+    rm -f -- "${old_logs[@]:0:${#old_logs[@]}-LOG_KEEP}" 2>/dev/null || true
+  fi
+fi
 
 [[ "$DRY_RUN" == "1" || -z "$BACKUP" ]] || mkdir -p -- "$BACKUP"
 
