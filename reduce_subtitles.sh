@@ -13,17 +13,20 @@
 # Note: an MKV track without a language element is English by Matroska definition
 #       (mkvmerge reports "eng"), so it is kept when English is in KEEP_LANGS.
 # Files that already contain only wanted subtitles (or none) are left untouched.
-# Originals are moved to a backup directory (keeping the folder structure).
+# Originals are moved to a backup directory (keeping the folder structure), unless
+# --no-backup is given: then originals are replaced (still only after a successful check).
 # Note: a SIGKILL or power loss after a cross-filesystem backup copy but before the swap
 #       leaves a backup of an unchanged file; it blocks that file until removed by hand.
 #
 # Usage:
 #   ./reduce_subtitles.sh [-n] [-k LANGS] <library_dir> <backup_dir>
+#   ./reduce_subtitles.sh [-n] [-k LANGS] -B <library_dir>
 #
 # Options:
 #   -n, --dry-run      only list what would be changed, change nothing
 #   -k, --keep LANGS   space- or comma-separated subtitle languages to keep (empty = remove all)
 #                      default: "ger deu de eng en"
+#   -B, --no-backup    keep no backup of the originals (no <backup_dir> argument)
 #   -h, --help         show usage
 # The environment variables DRY_RUN=1 and KEEP_LANGS still work as defaults;
 # options override them. LOCK_FILE overrides the lock path (default /tmp/reduce_subtitles.lock).
@@ -34,6 +37,7 @@
 #   ./reduce_subtitles.sh -k "ger deu eng" /media/tv /media/backup_tv
 #   ./reduce_subtitles.sh -n /media/tv /media/backup_tv        # only report
 #   ./reduce_subtitles.sh -k "" /media/tv /media/backup_tv     # remove all subtitles
+#   ./reduce_subtitles.sh -B /media/tv                         # no backups
 #
 # Requires: bash >= 4.4, GNU coreutils, ffmpeg/ffprobe, mkvmerge (mkvtoolnix), jq, flock.
 
@@ -45,13 +49,16 @@ set -euo pipefail
 
 KEEP_LANGS="${KEEP_LANGS-ger deu de eng en}"
 DRY_RUN="${DRY_RUN:-0}"
+NO_BACKUP=0
 
 usage() {
   cat <<EOF
 Usage: $0 [-n] [-k LANGS] <library_dir> <backup_dir>
+       $0 [-n] [-k LANGS] -B <library_dir>
   -n, --dry-run      only list what would be changed, change nothing
   -k, --keep LANGS   space- or comma-separated subtitle languages to keep (empty = remove all)
                      default: "ger deu de eng en"
+  -B, --no-backup    keep no backup of the originals (no <backup_dir> argument)
   -h, --help         show this help
 EOF
 }
@@ -63,6 +70,7 @@ while (( $# )); do
       (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
       KEEP_LANGS="$2"; shift 2 ;;
     --keep=*)     KEEP_LANGS="${1#*=}"; shift ;;
+    -B|--no-backup) NO_BACKUP=1; shift ;;
     -h|--help)    usage; exit 0 ;;
     --)           shift; break ;;
     -*)           echo "Error: unknown option '$1'." >&2; usage >&2; exit 1 ;;
@@ -70,7 +78,7 @@ while (( $# )); do
   esac
 done
 
-if [[ $# -ne 2 ]]; then
+if [[ $# -ne $(( NO_BACKUP ? 1 : 2 )) ]]; then
   usage >&2
   exit 1
 fi
@@ -84,6 +92,7 @@ for l in "${keep_langs[@]}"; do
   keep_set["${l,,}"]=1
 done
 echo "Keeping subtitles: ${keep_langs[*]:-(none, all subtitles will be removed)}"
+(( NO_BACKUP )) && echo "Backups: disabled (originals are replaced without a copy)"
 
 for cmd in ffmpeg ffprobe mkvmerge jq flock realpath; do
   command -v "$cmd" >/dev/null || { echo "Error: '$cmd' not found." >&2; exit 1; }
@@ -91,15 +100,18 @@ done
 
 [[ -d "$1" ]] || { echo "Error: library dir '$1' does not exist." >&2; exit 1; }
 SRC="$(realpath "$1")"
-BACKUP="$(realpath -m "$2")"
+BACKUP=""
 
-if [[ "$BACKUP" == "$SRC" || "$BACKUP" == "$SRC"/* ]]; then
-  echo "Error: backup dir must NOT be inside the library dir (Emby would show duplicates)." >&2
-  exit 1
-fi
-if [[ "$SRC" == "$BACKUP"/* ]]; then
-  echo "Error: library dir must NOT be inside the backup dir." >&2
-  exit 1
+if (( ! NO_BACKUP )); then
+  BACKUP="$(realpath -m "$2")"
+  if [[ "$BACKUP" == "$SRC" || "$BACKUP" == "$SRC"/* ]]; then
+    echo "Error: backup dir must NOT be inside the library dir (Emby would show duplicates)." >&2
+    exit 1
+  fi
+  if [[ "$SRC" == "$BACKUP"/* ]]; then
+    echo "Error: library dir must NOT be inside the backup dir." >&2
+    exit 1
+  fi
 fi
 
 # One global lock file on local disk: flock on an NFS library dir would need a write fd,
@@ -113,7 +125,7 @@ lock="${LOCK_FILE:-/tmp/reduce_subtitles.lock}"
   || { echo "Error: cannot open lock file '$lock' (check its owner/mode, or set LOCK_FILE)." >&2; exit 1; }
 flock -n 9 || { echo "Error: another run is active (lock: $lock)." >&2; exit 1; }
 
-[[ "$DRY_RUN" == "1" ]] || mkdir -p -- "$BACKUP"
+[[ "$DRY_RUN" == "1" || -z "$BACKUP" ]] || mkdir -p -- "$BACKUP"
 
 tmp=""; part=""; new_backup=""
 cleanup() {
@@ -302,8 +314,9 @@ while IFS= read -r -d '' f; do
 
   # Never overwrite an earlier backup (e.g. same name, re-downloaded file).
   # A hard link to the current file is a leftover from an interrupted run: reuse it.
-  dest="$BACKUP/$rel"
-  if [[ -e "$dest" && ! "$dest" -ef "$f" ]]; then
+  dest=""
+  (( NO_BACKUP )) || dest="$BACKUP/$rel"
+  if [[ -n "$dest" && -e "$dest" && ! "$dest" -ef "$f" ]]; then
     echo "FAIL  $rel  (backup already exists: $dest)" >&2
     failed=$((failed + 1))
     continue
@@ -324,7 +337,7 @@ while IFS= read -r -d '' f; do
   fi
 
   # A leftover hard link (see above) belongs to this pass: drop it again if the pass fails.
-  [[ -e "$dest" ]] && new_backup="$dest"
+  [[ -n "$dest" && -e "$dest" ]] && new_backup="$dest"
 
   tmp="$f.tmp"
   if [[ "$kind" == mkv ]]; then
@@ -349,8 +362,8 @@ while IFS= read -r -d '' f; do
      && verify_output "$f" "$tmp" "$keep" \
      && copy_owner "$f" "$tmp" \
      && chmod --reference="$f" -- "$tmp" \
-     && mkdir -p -- "$(dirname -- "$dest")" \
-     && { [[ "$dest" -ef "$f" ]] || { backup_copy "$f" "$dest" && new_backup="$dest"; }; } \
+     && { [[ -z "$dest" ]] || { mkdir -p -- "$(dirname -- "$dest")" \
+            && { [[ "$dest" -ef "$f" ]] || { backup_copy "$f" "$dest" && new_backup="$dest"; }; }; }; } \
      && mv -f -- "$tmp" "$f"; then
     tmp=""; new_backup=""
     processed=$((processed + 1))
