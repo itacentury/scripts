@@ -26,6 +26,7 @@
 # Note: a SIGKILL or power loss after a cross-filesystem backup copy but before the swap
 #       leaves a backup of an unchanged file; the next run backs the file up again under
 #       a numbered name, so the leftover is a redundant copy that can be deleted.
+#       A temporary X.mkv.tmp left next to X.mkv by such an abort is removed on the next run.
 #
 # Usage:
 #   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] [-H] <library_dir> <backup_dir>
@@ -329,6 +330,15 @@ while IFS= read -r -d '' f; do
   # Keeps the lock file young for systemd-tmpfiles aging during long runs (best effort).
   touch -c -- "$lock" 2>/dev/null || true
   rel="${f#"$SRC"/}"
+
+  # Leftover of a run killed mid-remux; the lock rules out a run still writing it.
+  if [[ -f "$f.tmp" ]]; then
+    if [[ "$DRY_RUN" == "1" ]]; then
+      echo "      note: stale temp file from an interrupted run: $rel.tmp" >&2
+    elif rm -f -- "$f.tmp"; then
+      echo "      note: removed stale temp file from an interrupted run: $rel.tmp" >&2
+    fi
+  fi
 
   # find only yields .mkv, .mp4 and .m4v (any case).
   ext="${f##*.}"
