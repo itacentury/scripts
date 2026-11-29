@@ -25,7 +25,7 @@
 # Originals are moved to a backup directory (keeping the folder structure), unless
 # --no-backup is given: then originals are replaced (still only after a successful check).
 # If a backup with the same name already exists (e.g. from an earlier run), the next free
-# name a.1.mkv, a.2.mkv, ... is used.
+# name a.~1~.mkv, a.~2~.mkv, ... is used.
 # Files with other hard links (e.g. a seeding torrent copy) are skipped unless
 # --break-hardlinks is given: replacing them would break the link and double the used space.
 # Note: a SIGKILL or power loss after a cross-filesystem backup copy but before the swap
@@ -459,7 +459,7 @@ while IFS= read -r -d '' f; do
   fi
 
   # Never overwrite an earlier backup (e.g. an earlier run, or a re-downloaded file with the
-  # same name): take the next free name a.mkv, a.1.mkv, a.2.mkv, ...
+  # same name): take the next free name a.mkv, a.~1~.mkv, a.~2~.mkv, ...
   # A hard link to the current file (a leftover from an interrupted run, or a file restored
   # from the backup by ln) is reused as the backup and kept even if the pass fails.
   dest=""; n=0
@@ -467,7 +467,7 @@ while IFS= read -r -d '' f; do
     dest="$BACKUP/$rel"
     while [[ -e "$dest" && ! "$dest" -ef "$f" ]]; do
       n=$((n + 1))
-      dest="$BACKUP/${rel%.*}.$n.$ext"
+      dest="$BACKUP/${rel%.*}.~$n~.$ext"
     done
   fi
   backup_note=""
