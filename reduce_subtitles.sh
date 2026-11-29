@@ -330,15 +330,9 @@ while IFS= read -r -d '' f; do
   touch -c -- "$lock" 2>/dev/null || true
   rel="${f#"$SRC"/}"
 
+  # find only yields .mkv, .mp4 and .m4v (any case).
   ext="${f##*.}"
-  case "${ext,,}" in
-    mkv)     kind=mkv ;;
-    mp4|m4v) kind=mp4 ;;
-    *)
-      echo "FAIL  $rel  (unsupported extension)" >&2
-      failed=$((failed + 1))
-      continue ;;
-  esac
+  if [[ "${ext,,}" == mkv ]]; then kind=mkv; else kind=mp4; fi
 
   # Decide per subtitle track in bash and select by ID, so counting and the remux
   # selection can never disagree.
