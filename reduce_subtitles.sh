@@ -214,8 +214,8 @@ for l in "${keep_langs[@]}"; do
   fi
   p="${lang_t2b[$p]:-$p}"
   if [[ ${#p} == 3 && "$lang_639_2" != *" $p "* && "$p" != q[a-t][a-z] ]]; then
-    echo "Warning: '$l' is not an ISO 639-2 code; it can only match an MKV language_ietf" \
-         "tag (typo?)." >&2
+    echo "Warning: '$l' is not an ISO 639-2 code; only files tagged with exactly this" \
+         "code will match (typo?)." >&2
   fi
   if [[ "$l" == *-* ]]; then
     keep_set["${l,,}"]=1
