@@ -159,9 +159,12 @@ echo "Keeping subtitles: ${keep_langs[*]:-(none, all subtitles will be removed)}
 [[ -d "$1" ]] || { echo "Error: library dir '$1' does not exist." >&2; exit 1; }
 SRC="$(realpath "$1")"
 BACKUP=""
+# "/" breaks the relative paths and the "$dir"/* containment checks below.
+[[ "$SRC" != / ]] || { echo "Error: library dir must not be /." >&2; exit 1; }
 
 if (( ! NO_BACKUP )); then
   BACKUP="$(realpath -m "$2")"
+  [[ "$BACKUP" != / ]] || { echo "Error: backup dir must not be /." >&2; exit 1; }
   if [[ "$BACKUP" == "$SRC" || "$BACKUP" == "$SRC"/* ]]; then
     echo "Error: backup dir must NOT be inside the library dir (Emby would show duplicates)." >&2
     exit 1
