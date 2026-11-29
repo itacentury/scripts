@@ -19,18 +19,21 @@
 # Files that already contain only wanted subtitles (or none) are left untouched.
 # Originals are moved to a backup directory (keeping the folder structure), unless
 # --no-backup is given: then originals are replaced (still only after a successful check).
+# Files with other hard links (e.g. a seeding torrent copy) are skipped unless
+# --break-hardlinks is given: replacing them would break the link and double the used space.
 # Note: a SIGKILL or power loss after a cross-filesystem backup copy but before the swap
 #       leaves a backup of an unchanged file; it blocks that file until removed by hand.
 #
 # Usage:
-#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] <library_dir> <backup_dir>
-#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] -B <library_dir>
+#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] [-H] <library_dir> <backup_dir>
+#   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] [-H] -B <library_dir>
 #
 # Options:
 #   -n, --dry-run         only list what would be changed, change nothing
 #   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
 #                         default: "ger eng"
 #   -B, --no-backup      keep no backup of the originals (no <backup_dir> argument)
+#   -H, --break-hardlinks also process files with other hard links (breaks those links)
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
 #   -h, --help            show usage
 # No environment variables are read; all configuration is done via options.
@@ -54,18 +57,20 @@ set -euo pipefail
 KEEP_LANGS="ger eng"
 DRY_RUN=0
 NO_BACKUP=0
+BREAK_HARDLINKS=0
 LOCK_FILE=/tmp/reduce_subtitles.lock
 
 usage() {
   cat <<EOF
-Usage: $0 [-n] [-k LANGS] [-l PATH] <library_dir> <backup_dir>
-       $0 [-n] [-k LANGS] [-l PATH] -B <library_dir>
+Usage: $0 [-n] [-k LANGS] [-l PATH] [-H] <library_dir> <backup_dir>
+       $0 [-n] [-k LANGS] [-l PATH] [-H] -B <library_dir>
   -n, --dry-run         only list what would be changed, change nothing
   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
                         default: "ger eng"
                         ISO 639-1/-2 codes are equivalent ("de" = "deu" = "ger", also
                         matches "de-AT"); a code with subtag ("pt-BR") matches only exactly
   -B, --no-backup      keep no backup of the originals (no <backup_dir> argument)
+  -H, --break-hardlinks also process files with other hard links (breaks those links)
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
   -h, --help            show this help
 EOF
@@ -79,6 +84,7 @@ while (( $# )); do
       KEEP_LANGS="$2"; shift 2 ;;
     --keep=*)     KEEP_LANGS="${1#*=}"; shift ;;
     -B|--no-backup) NO_BACKUP=1; shift ;;
+    -H|--break-hardlinks) BREAK_HARDLINKS=1; shift ;;
     -l|--lock-file)
       (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
       LOCK_FILE="$2"; shift 2 ;;
@@ -142,6 +148,7 @@ for l in "${keep_langs[@]}"; do
 done
 echo "Keeping subtitles: ${keep_langs[*]:-(none, all subtitles will be removed)}"
 (( NO_BACKUP )) && echo "Backups: disabled (originals are replaced without a copy)"
+(( BREAK_HARDLINKS )) && echo "Hard-linked files: processed (links to them will be broken)"
 
 [[ -d "$1" ]] || { echo "Error: library dir '$1' does not exist." >&2; exit 1; }
 SRC="$(realpath "$1")"
@@ -313,7 +320,7 @@ verify_output() {
   return 1
 }
 
-processed=0; unchanged=0; failed=0
+processed=0; unchanged=0; hardlinked=0; failed=0
 
 while IFS= read -r -d '' f; do
   # Keeps the lock file young for systemd-tmpfiles aging during long runs (best effort).
@@ -362,6 +369,23 @@ while IFS= read -r -d '' f; do
   # A hard link to the current file is a leftover from an interrupted run: reuse it.
   dest=""
   (( NO_BACKUP )) || dest="$BACKUP/$rel"
+
+  # Links from outside the library (e.g. a seeding torrent) would be broken by the swap,
+  # leaving two full copies. A leftover backup link of this file (see above) does not count.
+  if (( ! BREAK_HARDLINKS )); then
+    if ! links="$(stat -c %h -- "$f")"; then
+      echo "FAIL  $rel  (stat failed)" >&2
+      failed=$((failed + 1))
+      continue
+    fi
+    [[ -n "$dest" && "$dest" -ef "$f" ]] && links=$((links - 1))
+    if (( links > 1 )); then
+      echo "SKIP  $rel  (hard-linked, $links links; use --break-hardlinks to process)"
+      hardlinked=$((hardlinked + 1))
+      continue
+    fi
+  fi
+
   if [[ -n "$dest" && -e "$dest" && ! "$dest" -ef "$f" ]]; then
     echo "FAIL  $rel  (backup already exists: $dest)" >&2
     failed=$((failed + 1))
@@ -430,6 +454,7 @@ else
   echo "  processed:               $processed"
 fi
 echo "  already clean (skipped): $unchanged"
+echo "  skipped (hard-linked):   $hardlinked"
 echo "  failed:                  $failed"
 
 exit $(( failed > 0 ))
