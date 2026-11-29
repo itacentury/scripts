@@ -69,7 +69,8 @@
 #   ./reduce_subtitles.sh -k "" /media/tv /media/backup_tv     # remove all subtitles
 #   ./reduce_subtitles.sh -B /media/tv                         # no backups
 #
-# Requires: bash >= 4.4, GNU coreutils, ffmpeg/ffprobe, mkvmerge (mkvtoolnix), jq, flock.
+# Requires: bash >= 4.4, GNU coreutils >= 8.24, GNU sed, ffmpeg/ffprobe, mkvmerge (mkvtoolnix),
+#           jq, flock.
 
 set -euo pipefail
 
