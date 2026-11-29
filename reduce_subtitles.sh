@@ -162,17 +162,17 @@ interactive=0
 # All further output also goes to the log file. Set up before the lock fd 9 is opened, so
 # the logger never holds the lock. The logger ignores INT/TERM/HUP, so it still records
 # "Aborted." on Ctrl-C; sed keeps only the final state of \r progress lines.
-log_pid=""; err_log_pid=""
+logging=0
 finish_log() {   # <exit status>
-  [[ -n "$log_pid" ]] || return 0
+  (( logging )) || return 0
   echo "=== $(date '+%F %T') end: exit status $1"
   # Closing the pipes ends the loggers; wait so their last lines appear before the prompt.
-  # The stdout logger holds a copy of the stderr pipe, so it has to end first.
-  # bash < 5.1 cannot wait for the earlier process substitution; that wait just fails.
-  exec 1>&3 2>&4
-  wait "$log_pid" 2>/dev/null || true
-  wait "$err_log_pid" 2>/dev/null || true
-  log_pid=""; err_log_pid=""
+  # bash < 5.1 cannot wait for an earlier process substitution, so the loggers are
+  # awaited via the shared lock they inherited on fd 7: the exclusive lock (a new open
+  # of the file) is granted once every copy of fd 7 is closed, i.e. tee and sed are done.
+  exec 1>&3 2>&4 7>&-
+  flock -x -w 10 "$LOG_FILE" true 2>/dev/null || true
+  logging=0
 }
 default_log=0
 if (( ! NO_LOG )); then
@@ -209,10 +209,12 @@ if (( ! NO_LOG )); then
             { tee --output-error=warn /dev/fd/5 >&"$2"; } 5>&1 |
               sed -u "s/\r\$//; s/.*\r//" >>"$1"'
   # stderr logger first, so it does not hold the stdout pipe open.
+  # Taken before the loggers start, so they all inherit it (see finish_log).
+  exec 7>>"$LOG_FILE"
+  flock -s 7
   exec 2> >(exec sh -c "$log_sink" sh "$LOG_FILE" 4)
-  err_log_pid=$!
   exec > >(exec sh -c "$log_sink" sh "$LOG_FILE" 3)
-  log_pid=$!
+  logging=1
   # Replaced by on_exit (which calls finish_log) once the main setup is done.
   trap 'finish_log $?' EXIT
   cmdline="$(printf "%q " "$0" "${orig_args[@]}")"
