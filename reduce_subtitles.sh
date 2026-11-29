@@ -54,10 +54,11 @@
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
 #   -L, --log-file PATH   also write all output to PATH (appended)
 #                         default: logs/reduce_subtitles_<date>_<time>[_dry-run].log
-#                         next to this script (the newest 30 real-run and 30 dry-run
-#                         logs are kept, pruned by real runs only; a run blocked by the
-#                         lock keeps none; if that folder is not writable, the run
-#                         continues without a log with a warning); stdout and stderr stay separate, so in the log
+#                         next to this script (the newest LOG_KEEP real-run and
+#                         LOG_KEEP dry-run logs are kept, see -h; pruned by real runs
+#                         only; a run blocked by the lock keeps none; if that folder is
+#                         not writable, the run continues without a log with a
+#                         warning); stdout and stderr stay separate, so in the log
 #                         their lines may be slightly out of order
 #       --no-log          write no log file (the last of -L and --no-log wins)
 #   -h, --help            show usage
@@ -110,7 +111,7 @@ Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir>
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
   -L, --log-file PATH   also write all output to PATH (appended); default:
                         logs/reduce_subtitles_<date>_<time>[_dry-run].log next to this script
-                        (newest 30 real-run and 30 dry-run logs kept, pruned by real
+                        (newest $LOG_KEEP real-run and $LOG_KEEP dry-run logs kept, pruned by real
                         runs only; a run blocked by the lock keeps none; not
                         writable = warning, no log);
                         in the log, stdout and stderr lines may be slightly out of order
