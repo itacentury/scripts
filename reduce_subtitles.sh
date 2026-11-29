@@ -215,6 +215,16 @@ backup_copy() {
   rm -f -- "$part"; part=""
 }
 
+# Removes the now empty folders between backup path $1 and $BACKUP, e.g. after a failed
+# backup created them; rmdir leaves every non-empty folder alone.
+prune_backup_dirs() {
+  local d
+  d="$(dirname -- "$1")"
+  while [[ "$d" == "$BACKUP"/* ]] && rmdir -- "$d" 2>/dev/null; do
+    d="$(dirname -- "$d")"
+  done
+}
+
 # Gives $2 the owner and group of $1. Without root the owner usually cannot be
 # changed: keep at least the group if possible and warn instead of failing.
 copy_owner() {
@@ -457,6 +467,7 @@ while IFS= read -r -d '' f; do
     # The swap is the last step, so it has not happened: the backup is redundant.
     [[ -n "$new_backup" ]] && rm -f -- "$new_backup"
     cleanup; tmp=""; part=""; new_backup=""
+    [[ -z "$dest" ]] || prune_backup_dirs "$dest"
     failed=$((failed + 1))
   fi
 done < <(find "$SRC" -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' \) -print0)
