@@ -175,8 +175,11 @@ if (( ! NO_LOG )); then
     || { echo "Error: cannot write log file '$LOG_FILE'." >&2; exit 1; }
   exec 3>&1 4>&2
   # A separate sh: bash does not keep trap '' INT for commands run from a process substitution.
+  # tee writes to the original stdout via the inherited fd 3, never via /dev/fd/3: on Linux
+  # that path re-opens (and truncates) a redirected file. /dev/fd/5 is the pipe to sed.
   exec > >(exec sh -c 'trap "" INT TERM HUP
-                       tee --output-error=warn /dev/fd/3 | sed -u "s/\r\$//; s/.*\r//" >>"$1"' \
+                       { tee --output-error=warn /dev/fd/5 >&3; } 5>&1 |
+                         sed -u "s/\r\$//; s/.*\r//" >>"$1"' \
                     sh "$LOG_FILE") 2>&1
   log_pid=$!
   # Replaced by on_exit (which calls finish_log) once the main setup is done.
