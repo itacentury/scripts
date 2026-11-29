@@ -383,7 +383,7 @@ fi
 
 [[ "$DRY_RUN" == "1" || -z "$BACKUP" ]] || mkdir -p -- "$BACKUP"
 
-tmp=""; part=""; new_backup=""; backup_dest=""
+tmp=""; part=""; new_backup=""; backup_dest=""; find_pid=""
 probe_err="$(mktemp)"
 cleanup() {
   # A backup from this pass is redundant only before the swap (tmp still there).
@@ -397,6 +397,8 @@ cleanup() {
 # cleanup also runs after a failed pass; this runs only once, at exit.
 on_exit() {
   local rc=$?
+  # A find blocked on a full pipe would keep the stderr logger open (see finish_log).
+  [[ -z "$find_pid" ]] || kill "$find_pid" 2>/dev/null || true
   cleanup
   rm -f -- "$probe_err"
   finish_log "$rc"
@@ -546,6 +548,8 @@ verify_output() {
 
 processed=0; unchanged=0; below_min=0; hardlinked=0; failed=0
 
+exec {find_fd}< <(find "$SRC" -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' \) -print0)
+find_pid=$!
 while IFS= read -r -d '' f; do
   # Keeps the lock file young for systemd-tmpfiles aging during long runs (best effort).
   touch -c -- "$lock" 2>/dev/null || true
@@ -690,15 +694,16 @@ while IFS= read -r -d '' f; do
     cleanup; tmp=""; part=""; new_backup=""; backup_dest=""
     failed=$((failed + 1))
   fi
-done < <(find "$SRC" -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' \) -print0)
+done <&"$find_fd"
 
-# $! is the find process here: it replaced the logger's $!, and nothing in the loop starts
-# a background job or a process substitution. find already printed the reason (e.g.
-# permission denied).
-if ! wait "$!"; then
+# bash < 5.1 can wait only for the newest process substitution; nothing in the loop starts
+# one. find already printed the reason (e.g. permission denied).
+if ! wait "$find_pid"; then
   echo "FAIL  (find could not read the whole library; files there were not checked)" >&2
   failed=$((failed + 1))
 fi
+find_pid=""
+exec {find_fd}<&-
 
 echo
 echo "Summary:"
