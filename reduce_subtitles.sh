@@ -259,12 +259,14 @@ flock -n 9 || { echo "Error: another run is active (lock: $lock)." >&2; exit 1; 
 
 [[ "$DRY_RUN" == "1" || -z "$BACKUP" ]] || mkdir -p -- "$BACKUP"
 
-tmp=""; part=""; new_backup=""
+tmp=""; part=""; new_backup=""; backup_dest=""
 cleanup() {
   # A backup from this pass is redundant only before the swap (tmp still there).
   if [[ -n "$new_backup" && -n "$tmp" && -e "$tmp" ]]; then rm -f -- "$new_backup"; fi
   [[ -n "$tmp" ]] && rm -f -- "$tmp"
   [[ -n "$part" ]] && rm -f -- "$part"
+  # Last, since the files removed above may sit in these folders.
+  [[ -n "$backup_dest" ]] && prune_backup_dirs "$backup_dest"
   return 0
 }
 trap cleanup EXIT
@@ -290,7 +292,7 @@ backup_copy() {
 }
 
 # Removes the now empty folders between backup path $1 and $BACKUP, e.g. after a failed
-# backup created them; rmdir leaves every non-empty folder alone.
+# or aborted pass created them; rmdir leaves every non-empty folder alone.
 prune_backup_dirs() {
   local d
   d="$(dirname -- "$1")"
@@ -508,7 +510,7 @@ while IFS= read -r -d '' f; do
     continue
   fi
 
-  tmp="$f$TMP_SUFFIX"
+  tmp="$f$TMP_SUFFIX"; backup_dest="$dest"
   if [[ "$kind" == mkv ]]; then
     if (( keep == 0 )); then
       selection=(--no-subtitles)
@@ -534,14 +536,13 @@ while IFS= read -r -d '' f; do
      && { [[ -z "$dest" ]] || { mkdir -p -- "$(dirname -- "$dest")" \
             && { [[ "$dest" -ef "$f" ]] || { backup_copy "$f" "$dest" && new_backup="$dest"; }; }; }; } \
      && mv -f -- "$tmp" "$f"; then
-    tmp=""; new_backup=""
+    tmp=""; new_backup=""; backup_dest=""
     processed=$((processed + 1))
   else
     echo "FAIL  $rel  (original left untouched)" >&2
     # The swap is the last step, so it has not happened: the backup is redundant.
     [[ -n "$new_backup" ]] && rm -f -- "$new_backup"
-    cleanup; tmp=""; part=""; new_backup=""
-    [[ -z "$dest" ]] || prune_backup_dirs "$dest"
+    cleanup; tmp=""; part=""; new_backup=""; backup_dest=""
     failed=$((failed + 1))
   fi
 done < <(find "$SRC" -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' \) -print0)
