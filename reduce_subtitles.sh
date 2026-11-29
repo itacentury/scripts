@@ -455,6 +455,13 @@ while IFS= read -r -d '' f; do
   fi
 done < <(find "$SRC" -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' \) -print0)
 
+# $! is the find process here: nothing in the loop starts a background job or a
+# process substitution. find already printed the reason (e.g. permission denied).
+if ! wait "$!"; then
+  echo "FAIL  (find could not read the whole library; files there were not checked)" >&2
+  failed=$((failed + 1))
+fi
+
 echo
 echo "Summary:"
 if [[ "$DRY_RUN" == "1" ]]; then
