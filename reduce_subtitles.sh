@@ -10,6 +10,8 @@
 # Removes: every other subtitle track, including ones tagged "und" (undefined),
 #          and data tracks (timecode, QuickTime chapter text) in MP4/M4V;
 #          chapters are rewritten from the chapter metadata.
+#          MP4s with a timecode track make ffmpeg/ffprobe print "Valid timecode frame rate
+#          must be specified"; this is harmless, the output is still correct.
 # Note: an MKV track without a language element is English by Matroska definition
 #       (mkvmerge reports "eng"), so it is kept when English is in the --keep list.
 # Language codes: ISO 639-1, 639-2/B, 639-2/T or BCP 47 are accepted and normalised, so
