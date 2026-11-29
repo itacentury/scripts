@@ -57,7 +57,7 @@
 #                         is not writable, the run continues without a log with a
 #                         warning); stdout and stderr stay separate, so in the log
 #                         their lines may be slightly out of order
-#       --no-log          write no log file
+#       --no-log          write no log file (the last of -L and --no-log wins)
 #   -h, --help            show usage
 # No environment variables are read; all configuration is done via options.
 #
@@ -109,7 +109,7 @@ Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir>
                         logs/reduce_subtitles_<date>_<time>[_dry-run].log next to this script
                         (newest 30 kept; not writable = warning, no log);
                         in the log, stdout and stderr lines may be slightly out of order
-      --no-log          write no log file
+      --no-log          write no log file (the last of -L and --no-log wins)
   -h, --help            show this help
 EOF
 }
@@ -134,9 +134,9 @@ while (( $# )); do
     --lock-file=*) LOCK_FILE="${1#*=}"; shift ;;
     -L|--log-file)
       (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
-      LOG_FILE="$2"; shift 2 ;;
-    --log-file=*) LOG_FILE="${1#*=}"; shift ;;
-    --no-log)     NO_LOG=1; shift ;;
+      LOG_FILE="$2"; NO_LOG=0; shift 2 ;;
+    --log-file=*) LOG_FILE="${1#*=}"; NO_LOG=0; shift ;;
+    --no-log)     NO_LOG=1; LOG_FILE=""; shift ;;
     -h|--help)    usage; exit 0 ;;
     --)           shift; break ;;
     -*)           echo "Error: unknown option '$1'." >&2; usage >&2; exit 1 ;;
