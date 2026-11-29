@@ -73,7 +73,9 @@
 #   ./reduce_subtitles.sh -B /media/tv                         # no backups
 #
 # Requires: bash >= 4.4, GNU coreutils >= 8.24, GNU sed, ffmpeg/ffprobe, mkvmerge (mkvtoolnix),
-#           jq, flock, pkill (procps).
+#           jq, flock.
+# Optional: pkill (procps); without it, an early exit during a large library may take up
+#           to 10 s longer.
 
 set -euo pipefail
 
@@ -158,7 +160,7 @@ if [[ $# -ne $(( NO_BACKUP ? 1 : 2 )) ]]; then
   exit 1
 fi
 
-for cmd in ffmpeg ffprobe mkvmerge jq flock pkill realpath; do
+for cmd in ffmpeg ffprobe mkvmerge jq flock realpath; do
   command -v "$cmd" >/dev/null || { echo "Error: '$cmd' not found." >&2; exit 1; }
 done
 
@@ -407,7 +409,8 @@ on_exit() {
   local rc=$?
   # A find blocked on a full pipe would keep the stderr logger open (see finish_log).
   # Matched as a child of this shell: find has usually exited long ago, and its PID may
-  # already belong to an unrelated process.
+  # already belong to an unrelated process. pkill is optional: if missing, this fails
+  # silently and finish_log's 10 s timeout applies.
   [[ -z "$find_pid" ]] || pkill -P $$ -x find 2>/dev/null || true
   cleanup
   rm -f -- "$probe_err"
