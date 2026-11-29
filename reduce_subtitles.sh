@@ -53,8 +53,10 @@
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
 #   -L, --log-file PATH   also write all output to PATH (appended)
 #                         default: logs/reduce_subtitles_<date>_<time>[_dry-run].log
-#                         next to this script; stdout and stderr stay separate, so in
-#                         the log their lines may be slightly out of order
+#                         next to this script (the newest 30 are kept; if that folder
+#                         is not writable, the run continues without a log with a
+#                         warning); stdout and stderr stay separate, so in the log
+#                         their lines may be slightly out of order
 #       --no-log          write no log file
 #   -h, --help            show usage
 # No environment variables are read; all configuration is done via options.
@@ -83,6 +85,7 @@ BREAK_HARDLINKS=0
 LOCK_FILE=/tmp/reduce_subtitles.lock
 LOG_FILE=""
 NO_LOG=0
+LOG_KEEP=30   # newest default log files kept (the current one included)
 # Script-specific, so the stale cleanup never deletes another tool's temp file.
 TMP_SUFFIX=.reduce-subs.tmp
 
@@ -102,7 +105,8 @@ Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir>
   -H, --break-hardlinks also process files with other hard links (breaks those links)
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
   -L, --log-file PATH   also write all output to PATH (appended); default:
-                        logs/reduce_subtitles_<date>_<time>[_dry-run].log next to this script;
+                        logs/reduce_subtitles_<date>_<time>[_dry-run].log next to this script
+                        (newest 30 kept; not writable = warning, no log);
                         in the log, stdout and stderr lines may be slightly out of order
       --no-log          write no log file
   -h, --help            show this help
@@ -170,14 +174,31 @@ finish_log() {   # <exit status>
   wait "$err_log_pid" 2>/dev/null || true
   log_pid=""; err_log_pid=""
 }
+default_log=0
 if (( ! NO_LOG )); then
   if [[ -z "$LOG_FILE" ]]; then
+    default_log=1
     LOG_FILE="$(dirname -- "$(realpath -- "$0")")/logs/reduce_subtitles_$(date +%F_%H-%M-%S)"
     (( DRY_RUN )) && LOG_FILE+="_dry-run"
     LOG_FILE+=".log"
   fi
-  { mkdir -p -- "$(dirname -- "$LOG_FILE")" && : >>"$LOG_FILE"; } 2>/dev/null \
-    || { echo "Error: cannot write log file '$LOG_FILE'." >&2; exit 1; }
+  if ! { mkdir -p -- "$(dirname -- "$LOG_FILE")" && : >>"$LOG_FILE"; } 2>/dev/null; then
+    (( default_log )) || { echo "Error: cannot write log file '$LOG_FILE'." >&2; exit 1; }
+    # The default location may be read-only (system install, other user); not fatal.
+    echo "Warning: cannot write log file '$LOG_FILE'; continuing without a log" \
+         "(use -L PATH or --no-log)." >&2
+    NO_LOG=1
+  fi
+fi
+if (( ! NO_LOG && default_log )); then
+  # Names start with the date, so glob order is oldest first. Only the script's own log
+  # folder is pruned, never a directory given with -L.
+  old_logs=("$(dirname -- "$LOG_FILE")"/reduce_subtitles_*.log)
+  if (( ${#old_logs[@]} > LOG_KEEP )); then
+    rm -f -- "${old_logs[@]:0:${#old_logs[@]}-LOG_KEEP}" 2>/dev/null || true
+  fi
+fi
+if (( ! NO_LOG )); then
   exec 3>&1 4>&2
   # One logger per stream, so stderr stays on the original stderr (fd 4) and stdout on the
   # original stdout (fd 3); both append to the log, so their lines may interleave slightly
