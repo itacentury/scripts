@@ -19,10 +19,13 @@
 # Files that already contain only wanted subtitles (or none) are left untouched.
 # Originals are moved to a backup directory (keeping the folder structure), unless
 # --no-backup is given: then originals are replaced (still only after a successful check).
+# If a backup with the same name already exists (e.g. from an earlier run), the next free
+# name a.1.mkv, a.2.mkv, ... is used.
 # Files with other hard links (e.g. a seeding torrent copy) are skipped unless
 # --break-hardlinks is given: replacing them would break the link and double the used space.
 # Note: a SIGKILL or power loss after a cross-filesystem backup copy but before the swap
-#       leaves a backup of an unchanged file; it blocks that file until removed by hand.
+#       leaves a backup of an unchanged file; the next run backs the file up again under
+#       a numbered name, so the leftover is a redundant copy that can be deleted.
 #
 # Usage:
 #   ./reduce_subtitles.sh [-n] [-k LANGS] [-l PATH] [-H] <library_dir> <backup_dir>
@@ -365,10 +368,19 @@ while IFS= read -r -d '' f; do
     continue
   fi
 
-  # Never overwrite an earlier backup (e.g. same name, re-downloaded file).
+  # Never overwrite an earlier backup (e.g. an earlier run, or a re-downloaded file with the
+  # same name): take the next free name a.mkv, a.1.mkv, a.2.mkv, ...
   # A hard link to the current file is a leftover from an interrupted run: reuse it.
-  dest=""
-  (( NO_BACKUP )) || dest="$BACKUP/$rel"
+  dest=""; n=0
+  if (( ! NO_BACKUP )); then
+    dest="$BACKUP/$rel"
+    while [[ -e "$dest" && ! "$dest" -ef "$f" ]]; do
+      n=$((n + 1))
+      dest="$BACKUP/${rel%.*}.$n.$ext"
+    done
+  fi
+  backup_note=""
+  (( n == 0 )) || backup_note=", backup: ${dest#"$BACKUP"/}"
 
   # Links from outside the library (e.g. a seeding torrent) would be broken by the swap,
   # leaving two full copies. A leftover backup link of this file (see above) does not count.
@@ -386,19 +398,13 @@ while IFS= read -r -d '' f; do
     fi
   fi
 
-  if [[ -n "$dest" && -e "$dest" && ! "$dest" -ef "$f" ]]; then
-    echo "FAIL  $rel  (backup already exists: $dest)" >&2
-    failed=$((failed + 1))
-    continue
-  fi
-
   if [[ "$DRY_RUN" == "1" ]]; then
-    echo "WOULD $rel  ($total -> $keep subtitle tracks)"
+    echo "WOULD $rel  ($total -> $keep subtitle tracks$backup_note)"
     processed=$((processed + 1))
     continue
   fi
 
-  echo "DO    $rel  ($total -> $keep subtitle tracks)"
+  echo "DO    $rel  ($total -> $keep subtitle tracks$backup_note)"
 
   if ! has_free_space "$f"; then
     echo "FAIL  $rel  (not enough free space for the temporary file)" >&2
