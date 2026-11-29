@@ -42,7 +42,7 @@
 #   -n, --dry-run         only list what would be changed, change nothing
 #   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
 #                         default: "ger eng"
-#   -B, --no-backup      keep no backup of the originals (no <backup_dir> argument)
+#   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
 #   -H, --break-hardlinks also process files with other hard links (breaks those links)
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
 #   -h, --help            show usage
@@ -82,7 +82,7 @@ Usage: $0 [-n] [-k LANGS] [-l PATH] [-H] <library_dir> <backup_dir>
                         ISO 639-1/-2 codes are equivalent ("de" = "deu" = "ger", also
                         matches "de-AT"); a code with subtag ("pt-BR") matches only exactly;
                         3-letter codes outside ISO 639-2 print a warning
-  -B, --no-backup      keep no backup of the originals (no <backup_dir> argument)
+  -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
   -H, --break-hardlinks also process files with other hard links (breaks those links)
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
   -h, --help            show this help
