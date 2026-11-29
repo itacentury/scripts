@@ -552,7 +552,7 @@ while IFS= read -r -d '' f; do
   # Its messages (e.g. ffprobe warnings) name no file, so they are re-printed with it.
   probe_rc=0
   probe="$(probe_subtitles "$kind" "$f" 2>"$probe_err")" || probe_rc=$?
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     echo "      note: $rel: $line" >&2
   done <"$probe_err"
   if (( probe_rc != 0 )); then
