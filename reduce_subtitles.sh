@@ -42,7 +42,8 @@
 #   ./reduce_subtitles.sh [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
 #
 # Options:
-#   -n, --dry-run         only list what would be changed, change nothing
+#   -n, --dry-run         only list what would be changed, change nothing (except
+#                         writing the log file)
 #   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
 #                         default: "ger eng"
 #   -m, --min-remove N    only process files with at least N unwanted subtitle tracks
@@ -54,9 +55,9 @@
 #   -L, --log-file PATH   also write all output to PATH (appended)
 #                         default: logs/reduce_subtitles_<date>_<time>[_dry-run].log
 #                         next to this script (the newest 30 real-run and 30 dry-run
-#                         logs are kept; a run blocked by the lock keeps none; if that
-#                         folder is not writable, the run continues without a log with
-#                         a warning); stdout and stderr stay separate, so in the log
+#                         logs are kept, pruned by real runs only; a run blocked by the
+#                         lock keeps none; if that folder is not writable, the run
+#                         continues without a log with a warning); stdout and stderr stay separate, so in the log
 #                         their lines may be slightly out of order
 #       --no-log          write no log file (the last of -L and --no-log wins)
 #   -h, --help            show usage
@@ -95,7 +96,8 @@ usage() {
   cat <<EOF
 Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
        $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
-  -n, --dry-run         only list what would be changed, change nothing
+  -n, --dry-run         only list what would be changed, change nothing (except
+                        writing the log file)
   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
                         default: "ger eng"
                         ISO 639-1/-2 codes are equivalent ("de" = "deu" = "ger", also
@@ -108,8 +110,9 @@ Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir>
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
   -L, --log-file PATH   also write all output to PATH (appended); default:
                         logs/reduce_subtitles_<date>_<time>[_dry-run].log next to this script
-                        (newest 30 real-run and 30 dry-run logs kept; a run blocked
-                        by the lock keeps none; not writable = warning, no log);
+                        (newest 30 real-run and 30 dry-run logs kept, pruned by real
+                        runs only; a run blocked by the lock keeps none; not
+                        writable = warning, no log);
                         in the log, stdout and stderr lines may be slightly out of order
       --no-log          write no log file (the last of -L and --no-log wins)
   -h, --help            show this help
@@ -367,18 +370,21 @@ if ! flock -n 9; then
   exit 1
 fi
 
-if (( ! NO_LOG && default_log )); then
+if (( ! NO_LOG && default_log && ! DRY_RUN )); then
   # Pruned only under the lock, so no other run can remove the log of the run in progress.
-  # Names start with the date, so glob order is oldest first. Dry and real runs are kept
-  # separately. Only the script's own log folder is pruned, never a directory given with -L.
-  old_logs=()
-  for f in "$(dirname -- "$LOG_FILE")"/reduce_subtitles_*.log; do
-    [[ "$f" == *_dry-run.log ]] && is_dry=1 || is_dry=0
-    (( is_dry == DRY_RUN )) && old_logs+=("$f")
+  # A dry run changes nothing but its own log, so real runs prune both kinds, each kept
+  # separately. Names start with the date, so glob order is oldest first. Only the script's
+  # own log folder is pruned, never a directory given with -L.
+  for kind in 0 1; do
+    old_logs=()
+    for f in "$(dirname -- "$LOG_FILE")"/reduce_subtitles_*.log; do
+      [[ "$f" == *_dry-run.log ]] && is_dry=1 || is_dry=0
+      (( is_dry == kind )) && old_logs+=("$f")
+    done
+    if (( ${#old_logs[@]} > LOG_KEEP )); then
+      rm -f -- "${old_logs[@]:0:${#old_logs[@]}-LOG_KEEP}" 2>/dev/null || true
+    fi
   done
-  if (( ${#old_logs[@]} > LOG_KEEP )); then
-    rm -f -- "${old_logs[@]:0:${#old_logs[@]}-LOG_KEEP}" 2>/dev/null || true
-  fi
 fi
 
 [[ "$DRY_RUN" == "1" || -z "$BACKUP" ]] || mkdir -p -- "$BACKUP"
