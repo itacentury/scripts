@@ -370,7 +370,8 @@ while IFS= read -r -d '' f; do
 
   # Never overwrite an earlier backup (e.g. an earlier run, or a re-downloaded file with the
   # same name): take the next free name a.mkv, a.1.mkv, a.2.mkv, ...
-  # A hard link to the current file is a leftover from an interrupted run: reuse it.
+  # A hard link to the current file (a leftover from an interrupted run, or a file restored
+  # from the backup by ln) is reused as the backup and kept even if the pass fails.
   dest=""; n=0
   if (( ! NO_BACKUP )); then
     dest="$BACKUP/$rel"
@@ -381,6 +382,9 @@ while IFS= read -r -d '' f; do
   fi
   backup_note=""
   (( n == 0 )) || backup_note=", backup: ${dest#"$BACKUP"/}"
+  reuse_note=""
+  [[ -n "$dest" && -e "$dest" ]] \
+    && reuse_note="      note: existing hard link reused as backup: ${dest#"$BACKUP"/}"
 
   # Links from outside the library (e.g. a seeding torrent) would be broken by the swap,
   # leaving two full copies. A leftover backup link of this file (see above) does not count.
@@ -400,20 +404,19 @@ while IFS= read -r -d '' f; do
 
   if [[ "$DRY_RUN" == "1" ]]; then
     echo "WOULD $rel  ($total -> $keep subtitle tracks$backup_note)"
+    [[ -z "$reuse_note" ]] || echo "$reuse_note" >&2
     processed=$((processed + 1))
     continue
   fi
 
   echo "DO    $rel  ($total -> $keep subtitle tracks$backup_note)"
+  [[ -z "$reuse_note" ]] || echo "$reuse_note" >&2
 
   if ! has_free_space "$f"; then
     echo "FAIL  $rel  (not enough free space for the temporary file)" >&2
     failed=$((failed + 1))
     continue
   fi
-
-  # A leftover hard link (see above) belongs to this pass: drop it again if the pass fails.
-  [[ -n "$dest" && -e "$dest" ]] && new_backup="$dest"
 
   tmp="$f.tmp"
   if [[ "$kind" == mkv ]]; then
