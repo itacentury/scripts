@@ -12,6 +12,10 @@
 #          chapters are rewritten from the chapter metadata.
 # Note: an MKV track without a language element is English by Matroska definition
 #       (mkvmerge reports "eng"), so it is kept when English is in the --keep list.
+# Language codes: ISO 639-1, 639-2/B, 639-2/T or BCP 47 are accepted and normalised, so
+#       "de", "deu" and "ger" are the same and also match regional tags like "de-AT".
+#       A code with a subtag (e.g. "pt-BR") matches only that exact tag, which only MKV
+#       files can carry (MP4 stores plain 3-letter codes).
 # Files that already contain only wanted subtitles (or none) are left untouched.
 # Originals are moved to a backup directory (keeping the folder structure), unless
 # --no-backup is given: then originals are replaced (still only after a successful check).
@@ -25,8 +29,8 @@
 # Options:
 #   -n, --dry-run         only list what would be changed, change nothing
 #   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
-#                         default: "ger deu de eng en"
-#   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
+#                         default: "ger eng"
+#   -B, --no-backup      keep no backup of the originals (no <backup_dir> argument)
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
 #   -h, --help            show usage
 # No environment variables are read; all configuration is done via options.
@@ -34,7 +38,7 @@
 # Exit status: 0 = all files ok, 1 = at least one file failed or a usage/setup error.
 #
 # Example:
-#   ./reduce_subtitles.sh -k "ger deu eng" /media/tv /media/backup_tv
+#   ./reduce_subtitles.sh -k "de en fr" /media/tv /media/backup_tv
 #   ./reduce_subtitles.sh -n /media/tv /media/backup_tv        # only report
 #   ./reduce_subtitles.sh -k "" /media/tv /media/backup_tv     # remove all subtitles
 #   ./reduce_subtitles.sh -B /media/tv                         # no backups
@@ -47,7 +51,7 @@ set -euo pipefail
 (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )) \
   || { echo "Error: bash >= 4.4 required." >&2; exit 1; }
 
-KEEP_LANGS="ger deu de eng en"
+KEEP_LANGS="ger eng"
 DRY_RUN=0
 NO_BACKUP=0
 LOCK_FILE=/tmp/reduce_subtitles.lock
@@ -58,8 +62,10 @@ Usage: $0 [-n] [-k LANGS] [-l PATH] <library_dir> <backup_dir>
        $0 [-n] [-k LANGS] [-l PATH] -B <library_dir>
   -n, --dry-run         only list what would be changed, change nothing
   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
-                        default: "ger deu de eng en"
-  -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
+                        default: "ger eng"
+                        ISO 639-1/-2 codes are equivalent ("de" = "deu" = "ger", also
+                        matches "de-AT"); a code with subtag ("pt-BR") matches only exactly
+  -B, --no-backup      keep no backup of the originals (no <backup_dir> argument)
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
   -h, --help            show this help
 EOF
@@ -89,20 +95,53 @@ if [[ $# -ne $(( NO_BACKUP ? 1 : 2 )) ]]; then
   exit 1
 fi
 
-# Lowercased set of wanted languages; tags are compared case-insensitively.
+for cmd in ffmpeg ffprobe mkvmerge jq flock realpath; do
+  command -v "$cmd" >/dev/null || { echo "Error: '$cmd' not found." >&2; exit 1; }
+done
+
+# Language tags are normalised to ISO 639-2/B, the form mkvmerge reports; ffprobe returns
+# whatever 3-letter code an MP4 stores (B or T). These are all 20 T codes that differ from B.
+declare -A lang_t2b=(
+  [sqi]=alb [hye]=arm [eus]=baq [mya]=bur [zho]=chi [ces]=cze [nld]=dut
+  [fra]=fre [kat]=geo [deu]=ger [ell]=gre [isl]=ice [mkd]=mac [mri]=mao
+  [msa]=may [fas]=per [ron]=rum [slk]=slo [bod]=tib [cym]=wel
+)
+# ISO 639-1 -> 639-2/B, taken from mkvmerge's language table.
+declare -A lang_1to2=()
+while read -r a b; do
+  lang_1to2["$a"]="$b"
+done < <(mkvmerge --list-languages \
+           | awk -F'|' 'NR > 2 { b = $3; a = $4; gsub(/ /, "", b); gsub(/ /, "", a)
+                                 if (a != "" && b != "") print a, b }')
+(( ${#lang_1to2[@]} )) \
+  || { echo "Error: cannot read the language table from 'mkvmerge --list-languages'." >&2; exit 1; }
+
+# Prints the canonical key of tag $1: primary subtag, lowercased, as ISO 639-2/B.
+lang_key() {
+  local k="${1,,}"
+  k="${k%%-*}"
+  k="${lang_1to2[$k]:-$k}"
+  echo "${lang_t2b[$k]:-$k}"
+}
+
+# Set of wanted languages: canonical keys for plain codes, lowercased full tags for codes
+# with a subtag (those match only exactly). Keys never contain "-", so both share one set.
 declare -A keep_set=()
 IFS=$', \t' read -ra keep_langs <<< "$KEEP_LANGS"
 for l in "${keep_langs[@]}"; do
   [[ "$l" =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]+)*$ ]] \
     || { echo "Error: invalid language code '$l'." >&2; exit 1; }
-  keep_set["${l,,}"]=1
+  if [[ ${#l} == 2 && -z "${lang_1to2[${l,,}]:-}" ]]; then
+    echo "Error: unknown language code '$l'." >&2; exit 1
+  fi
+  if [[ "$l" == *-* ]]; then
+    keep_set["${l,,}"]=1
+  else
+    keep_set["$(lang_key "$l")"]=1
+  fi
 done
 echo "Keeping subtitles: ${keep_langs[*]:-(none, all subtitles will be removed)}"
 (( NO_BACKUP )) && echo "Backups: disabled (originals are replaced without a copy)"
-
-for cmd in ffmpeg ffprobe mkvmerge jq flock realpath; do
-  command -v "$cmd" >/dev/null || { echo "Error: '$cmd' not found." >&2; exit 1; }
-done
 
 [[ -d "$1" ]] || { echo "Error: library dir '$1' does not exist." >&2; exit 1; }
 SRC="$(realpath "$1")"
@@ -202,7 +241,8 @@ probe_subtitles() {
 }
 
 is_wanted() {
-  [[ -n "$1" && -n "${keep_set[${1,,}]:-}" ]]
+  [[ -n "$1" ]] || return 1
+  [[ -n "${keep_set[${1,,}]:-}" || -n "${keep_set[$(lang_key "$1")]:-}" ]]
 }
 
 # mkvmerge exit code 1 means warnings only; the result is verified afterwards anyway.
