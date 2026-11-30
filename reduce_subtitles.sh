@@ -85,10 +85,11 @@ set -euo pipefail
 (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )) \
   || { echo "Error: bash >= 4.4 required." >&2; exit 1; }
 
-# mkvmerge decodes paths and encodes output with the locale's charset; under C/POSIX it
-# cannot open non-ASCII paths and truncates its JSON. C.UTF-8 keeps C's number formatting
-# and collation, so nothing else in the script changes. Without the locale command
-# (e.g. Alpine/busybox on musl) the charset is always UTF-8, so there is nothing to fix.
+# mkvmerge decodes paths and encodes output with the locale's charset; in a non-UTF-8
+# locale (e.g. C/POSIX) it cannot open non-ASCII paths and truncates its JSON.
+# C.UTF-8 keeps C's number formatting and collation, so nothing else in the script
+# changes. Without the locale command (e.g. Alpine/busybox on musl) the charset is
+# always UTF-8, so there is nothing to fix.
 # The warning is printed once logging has started, so unattended runs record it.
 no_utf8_locale=0
 if command -v locale >/dev/null && [[ "$(locale charmap 2>/dev/null)" != UTF-8 ]]; then
