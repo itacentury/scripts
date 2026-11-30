@@ -489,9 +489,11 @@ copy_owner() {
 # others. On ACL datasets the mode is derived from the ACL, so a file that inherited
 # the original's ACL passes.
 copy_mode() {
-  chmod --reference="$1" -- "$2" 2>/dev/null && return 0
   local old new
   old="$(stat -c %a -- "$1")" new="$(stat -c %a -- "$2")"
+  # aclmode=restricted refuses chmod even when nothing would change.
+  [[ "$old" == "$new" ]] && return 0
+  chmod --reference="$1" -- "$2" 2>/dev/null && return 0
   if (( (8#$new & ~8#$old) & 8#7777 )); then
     echo "      check: mode $old -> $new would widen access" >&2
     return 1
