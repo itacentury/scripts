@@ -495,7 +495,7 @@ copy_owner() {
 # the original's ACL passes.
 copy_mode() {
   local old new err
-  old="$(stat -c %a -- "$1")" new="$(stat -c %a -- "$2")"
+  old="$(stat -c %a -- "$1")" && new="$(stat -c %a -- "$2")" || return 1
   # aclmode=restricted refuses chmod even when nothing would change.
   [[ "$old" == "$new" ]] && return 0
   err="$(chmod --reference="$1" -- "$2" 2>&1)" && return 0
