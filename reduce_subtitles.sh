@@ -87,8 +87,9 @@ set -euo pipefail
 
 # mkvmerge decodes paths and encodes output with the locale's charset; under C/POSIX it
 # cannot open non-ASCII paths and truncates its JSON. C.UTF-8 keeps C's number formatting
-# and collation, so nothing else in the script changes.
-if [[ "$(locale charmap 2>/dev/null)" != UTF-8 ]]; then
+# and collation, so nothing else in the script changes. Without the locale command
+# (e.g. Alpine/busybox on musl) the charset is always UTF-8, so there is nothing to fix.
+if command -v locale >/dev/null && [[ "$(locale charmap 2>/dev/null)" != UTF-8 ]]; then
   if [[ "$(LC_ALL=C.UTF-8 locale charmap 2>/dev/null)" == UTF-8 ]]; then
     export LC_ALL=C.UTF-8
   else
