@@ -83,6 +83,17 @@ set -euo pipefail
 (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )) \
   || { echo "Error: bash >= 4.4 required." >&2; exit 1; }
 
+# mkvmerge decodes paths and encodes output with the locale's charset; under C/POSIX it
+# cannot open non-ASCII paths and truncates its JSON. C.UTF-8 keeps C's number formatting
+# and collation, so nothing else in the script changes.
+if [[ "$(locale charmap 2>/dev/null)" != UTF-8 ]]; then
+  if [[ "$(LC_ALL=C.UTF-8 locale charmap 2>/dev/null)" == UTF-8 ]]; then
+    export LC_ALL=C.UTF-8
+  else
+    echo "Warning: no UTF-8 locale available; files with non-ASCII paths will fail." >&2
+  fi
+fi
+
 KEEP_LANGS="ger eng"
 MIN_REMOVE=1
 DRY_RUN=0
