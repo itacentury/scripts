@@ -38,8 +38,8 @@
 #       on the next run.
 #
 # Usage:
-#   ./reduce_subtitles.sh [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
-#   ./reduce_subtitles.sh [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
+#   ./reduce_subtitles.sh [-n] [-v] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
+#   ./reduce_subtitles.sh [-n] [-v] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
 #
 # Options:
 #   -n, --dry-run         only list what would be changed, change nothing (except
@@ -48,7 +48,9 @@
 #                         default: "ger eng"
 #   -m, --min-remove N    only process files with at least N unwanted subtitle tracks
 #                         (default 1); remuxing rewrites the whole file, so a higher value
-#                         skips files where only a few small tracks would go
+#                         skips files where only a few small tracks would go; such
+#                         files are only counted in the summary (listed with -v)
+#   -v, --verbose         also list each file skipped by --min-remove
 #   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
 #   -H, --break-hardlinks also process files with other hard links (breaks those links)
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
@@ -83,9 +85,25 @@ set -euo pipefail
 (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )) \
   || { echo "Error: bash >= 4.4 required." >&2; exit 1; }
 
+# mkvmerge decodes paths and encodes output with the locale's charset; in a non-UTF-8
+# locale (e.g. C/POSIX) it cannot open non-ASCII paths and truncates its JSON.
+# C.UTF-8 keeps C's number formatting and collation, so nothing else in the script
+# changes. Without the locale command (e.g. Alpine/busybox on musl) the charset is
+# UTF-8 by default, so there is usually nothing to fix.
+# The warning is printed once logging has started, so unattended runs record it.
+no_utf8_locale=0
+if command -v locale >/dev/null && [[ "$(locale charmap 2>/dev/null)" != UTF-8 ]]; then
+  if [[ "$(LC_ALL=C.UTF-8 locale charmap 2>/dev/null)" == UTF-8 ]]; then
+    export LC_ALL=C.UTF-8
+  else
+    no_utf8_locale=1
+  fi
+fi
+
 KEEP_LANGS="ger eng"
 MIN_REMOVE=1
 DRY_RUN=0
+VERBOSE=0
 NO_BACKUP=0
 BREAK_HARDLINKS=0
 LOCK_FILE=/tmp/reduce_subtitles.lock
@@ -97,8 +115,8 @@ TMP_SUFFIX=.reduce-subs.tmp
 
 usage() {
   cat <<EOF
-Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
-       $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
+Usage: $0 [-n] [-v] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
+       $0 [-n] [-v] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
   -n, --dry-run         only list what would be changed, change nothing (except
                         writing the log file)
   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
@@ -107,7 +125,9 @@ Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir>
                         matches "de-AT"); a code with subtag ("pt-BR") matches only exactly;
                         3-letter codes outside ISO 639-2 print a warning
   -m, --min-remove N    only process files with at least N unwanted subtitle tracks
-                        (default 1)
+                        (default 1); skipped files are only counted in the summary
+                        (listed with -v)
+  -v, --verbose         also list each file skipped by --min-remove
   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
   -H, --break-hardlinks also process files with other hard links (breaks those links)
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
@@ -126,6 +146,7 @@ orig_args=("$@")
 while (( $# )); do
   case "$1" in
     -n|--dry-run) DRY_RUN=1; shift ;;
+    -v|--verbose) VERBOSE=1; shift ;;
     -k|--keep)
       (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
       KEEP_LANGS="$2"; shift 2 ;;
@@ -161,7 +182,10 @@ if [[ $# -ne $(( NO_BACKUP ? 1 : 2 )) ]]; then
 fi
 
 for cmd in ffmpeg ffprobe mkvmerge jq flock realpath; do
-  command -v "$cmd" >/dev/null || { echo "Error: '$cmd' not found." >&2; exit 1; }
+  command -v "$cmd" >/dev/null && continue
+  hint=""
+  [[ $cmd == mkvmerge ]] && hint=" (install the mkvtoolnix package)"
+  echo "Error: '$cmd' not found$hint." >&2; exit 1
 done
 
 # Checked before the log redirect below turns stderr into a pipe.
@@ -227,6 +251,9 @@ if (( ! NO_LOG )); then
   echo "=== $(date "+%F %T") start: ${cmdline% }"
   echo "Log file: $LOG_FILE"
 fi
+if (( no_utf8_locale )); then
+  echo "Warning: no UTF-8 locale available; files with non-ASCII paths will fail."
+fi
 
 # Language tags are normalised to ISO 639-2/B, the form mkvmerge reports; ffprobe returns
 # whatever 3-letter code an MP4 stores (B or T). These are all 20 T codes that differ from B.
@@ -236,7 +263,7 @@ declare -A lang_t2b=(
   [msa]=may [fas]=per [ron]=rum [slk]=slo [bod]=tib [cym]=wel
 )
 # ISO 639-1 -> 639-2/B, all 184 codes as listed by 'mkvmerge --list-languages'. Hardcoded
-# because mkvmerge truncates that list in a non-UTF-8 locale.
+# because mkvmerge truncates that list when no UTF-8 locale is available.
 declare -A lang_1to2=(
   [aa]=aar [ab]=abk [ae]=ave [af]=afr [ak]=aka [am]=amh [an]=arg [ar]=ara [as]=asm
   [av]=ava [ay]=aym [az]=aze [ba]=bak [be]=bel [bg]=bul [bh]=bih [bi]=bis [bm]=bam
@@ -478,8 +505,12 @@ probe_subtitles() {
     return
   fi
   local json rc=0
-  json="$(mkvmerge -J "$2" </dev/null)" || rc=$?
-  (( rc <= 1 )) || return 1   # 1 = warnings only
+  json="$(mkvmerge --output-charset UTF-8 -J "$2" </dev/null)" || rc=$?
+  if (( rc > 1 )); then   # 1 = warnings only
+    # mkvmerge writes the reason only to the JSON, not to stderr.
+    jq -r '.errors[]? | rtrimstr("\n")' <<< "$json" >&2 2>/dev/null || true
+    return 1
+  fi
   jq -r 'if .container.recognized != true then error("not recognized") else
            .tracks[] | select(.type == "subtitles")
            | "\(.id),\(.properties.language // ""),\(.properties.language_ietf // "")"
@@ -494,7 +525,7 @@ is_wanted() {
 # mkvmerge exit code 1 means warnings only; the result is verified afterwards anyway.
 remux_mkv() {   # <in> <out> <track selection args...>
   local rc=0
-  mkvmerge "${mkvmerge_progress[@]}" -o "$2" "${@:3}" "$1" </dev/null || rc=$?
+  mkvmerge --output-charset UTF-8 "${mkvmerge_progress[@]}" -o "$2" "${@:3}" "$1" </dev/null || rc=$?
   (( rc <= 1 ))
 }
 
@@ -615,9 +646,12 @@ while IFS= read -r -d '' f; do
     continue
   fi
 
+  # Listed only with -v; a line per file would flood large libraries.
   if (( total - keep < MIN_REMOVE )); then
-    s=s; (( total - keep == 1 )) && s=""
-    echo "SKIP  $rel  ($((total - keep)) unwanted track$s, below --min-remove $MIN_REMOVE)"
+    if (( VERBOSE )); then
+      s=s; (( total - keep == 1 )) && s=""
+      echo "SKIP  $rel  ($((total - keep)) unwanted track$s, below --min-remove $MIN_REMOVE)"
+    fi
     below_min=$((below_min + 1))
     continue
   fi
