@@ -490,7 +490,11 @@ probe_subtitles() {
   fi
   local json rc=0
   json="$(mkvmerge --output-charset UTF-8 -J "$2" </dev/null)" || rc=$?
-  (( rc <= 1 )) || return 1   # 1 = warnings only
+  if (( rc > 1 )); then   # 1 = warnings only
+    # mkvmerge writes the reason only to the JSON, not to stderr.
+    jq -r '.errors[]? | rtrimstr("\n")' <<< "$json" >&2 2>/dev/null || true
+    return 1
+  fi
   jq -r 'if .container.recognized != true then error("not recognized") else
            .tracks[] | select(.type == "subtitles")
            | "\(.id),\(.properties.language // ""),\(.properties.language_ietf // "")"
