@@ -89,11 +89,13 @@ set -euo pipefail
 # cannot open non-ASCII paths and truncates its JSON. C.UTF-8 keeps C's number formatting
 # and collation, so nothing else in the script changes. Without the locale command
 # (e.g. Alpine/busybox on musl) the charset is always UTF-8, so there is nothing to fix.
+# The warning is printed once logging has started, so unattended runs record it.
+no_utf8_locale=0
 if command -v locale >/dev/null && [[ "$(locale charmap 2>/dev/null)" != UTF-8 ]]; then
   if [[ "$(LC_ALL=C.UTF-8 locale charmap 2>/dev/null)" == UTF-8 ]]; then
     export LC_ALL=C.UTF-8
   else
-    echo "Warning: no UTF-8 locale available; files with non-ASCII paths will fail." >&2
+    no_utf8_locale=1
   fi
 fi
 
@@ -244,6 +246,9 @@ if (( ! NO_LOG )); then
   cmdline="$(printf "%q " "$0" "${orig_args[@]}")"
   echo "=== $(date "+%F %T") start: ${cmdline% }"
   echo "Log file: $LOG_FILE"
+fi
+if (( no_utf8_locale )); then
+  echo "Warning: no UTF-8 locale available; files with non-ASCII paths will fail." >&2
 fi
 
 # Language tags are normalised to ISO 639-2/B, the form mkvmerge reports; ffprobe returns
