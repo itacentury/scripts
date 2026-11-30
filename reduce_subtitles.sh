@@ -23,8 +23,10 @@
 #       files can carry (MP4 stores plain 3-letter codes). An unknown 2-letter code is an
 #       error; a 3-letter code outside ISO 639-2 (e.g. "yue" or a typo) gives a warning.
 # Files that already contain only wanted subtitles (or none) are left untouched.
-# A rewritten file keeps the original's owner, group and mode, but not its xattrs or ACLs
-# (e.g. SELinux labels, NAS ACLs); its mtime becomes the time of the run.
+# A rewritten file keeps the original's owner, group and mode where the filesystem allows
+# it (a note is printed otherwise; a mode that would grant more access fails the file),
+# but not its xattrs or ACLs (e.g. SELinux labels, NAS ACLs); its mtime becomes the time
+# of the run.
 # Originals are moved to a backup directory (keeping the folder structure), unless
 # --no-backup is given: then originals are replaced (still only after a successful check).
 # If a backup with the same name already exists (e.g. from an earlier run), the next free
@@ -475,12 +477,34 @@ prune_backup_dirs() {
   done
 }
 
-# Gives $2 the owner and group of $1. Without root the owner usually cannot be
-# changed: keep at least the group if possible and warn instead of failing.
+# copy_owner and copy_mode take the file's name as $3 for their messages: with logging,
+# stderr can land away from the file's DO line.
+
+# Gives $2 the owner and group of $1. Without root the owner usually cannot be changed:
+# keep at least the group if possible and warn instead of failing.
 copy_owner() {
-  chown --reference="$1" -- "$2" 2>/dev/null && return 0
+  local err
+  err="$(chown --reference="$1" -- "$2" 2>&1)" && return 0
   chgrp --reference="$1" -- "$2" 2>/dev/null || true
-  echo "      note: owner not preserved: $(stat -c %U:%G -- "$1") -> $(stat -c %U:%G -- "$2")" >&2
+  echo "      note: $3: owner not preserved: $(stat -c %U:%G -- "$1") -> $(stat -c %U:%G -- "$2") (${err##*: })" >&2
+}
+
+# Gives $2 the mode of $1. Shares with ACLs (e.g. TrueNAS aclmode=restricted) refuse
+# chmod even for root, so a failed chmod is accepted with a warning, but only if $2
+# grants nothing that $1 does not; otherwise a private file could become readable by
+# others. On ACL datasets the mode is derived from the ACL, so a file that inherited
+# the original's ACL passes.
+copy_mode() {
+  local old new err
+  old="$(stat -c %a -- "$1")" && new="$(stat -c %a -- "$2")" || return 1
+  # aclmode=restricted refuses chmod even when nothing would change.
+  [[ "$old" == "$new" ]] && return 0
+  err="$(chmod --reference="$1" -- "$2" 2>&1)" && return 0
+  if (( (8#$new & ~8#$old) & 8#7777 )); then
+    echo "      check: $3: mode $old -> $new would widen access (${err##*: })" >&2
+    return 1
+  fi
+  echo "      note: $3: mode not preserved: $old -> $new (${err##*: })" >&2
 }
 
 # Max allowed duration difference (seconds) between original and new file.
@@ -727,8 +751,8 @@ while IFS= read -r -d '' f; do
   # Inside the if-chain set -e is suspended: any failing step lands in FAIL.
   if "${remux[@]}" && [[ -s "$tmp" ]] \
      && verify_output "$f" "$tmp" "$keep" \
-     && copy_owner "$f" "$tmp" \
-     && chmod --reference="$f" -- "$tmp" \
+     && copy_owner "$f" "$tmp" "$rel" \
+     && copy_mode "$f" "$tmp" "$rel" \
      && { [[ -z "$dest" ]] || { mkdir -p -- "$(dirname -- "$dest")" \
             && { [[ "$dest" -ef "$f" ]] || { backup_copy "$f" "$dest" && new_backup="$dest"; }; }; }; } \
      && mv -f -- "$tmp" "$f"; then
