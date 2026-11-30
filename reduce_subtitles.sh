@@ -89,7 +89,7 @@ set -euo pipefail
 # locale (e.g. C/POSIX) it cannot open non-ASCII paths and truncates its JSON.
 # C.UTF-8 keeps C's number formatting and collation, so nothing else in the script
 # changes. Without the locale command (e.g. Alpine/busybox on musl) the charset is
-# always UTF-8, so there is nothing to fix.
+# UTF-8 by default, so there is usually nothing to fix.
 # The warning is printed once logging has started, so unattended runs record it.
 no_utf8_locale=0
 if command -v locale >/dev/null && [[ "$(locale charmap 2>/dev/null)" != UTF-8 ]]; then
