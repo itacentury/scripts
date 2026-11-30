@@ -48,7 +48,8 @@
 #                         default: "ger eng"
 #   -m, --min-remove N    only process files with at least N unwanted subtitle tracks
 #                         (default 1); remuxing rewrites the whole file, so a higher value
-#                         skips files where only a few small tracks would go
+#                         skips files where only a few small tracks would go; such
+#                         files are not listed, only counted in the summary
 #   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
 #   -H, --break-hardlinks also process files with other hard links (breaks those links)
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
@@ -118,7 +119,7 @@ Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir>
                         matches "de-AT"); a code with subtag ("pt-BR") matches only exactly;
                         3-letter codes outside ISO 639-2 print a warning
   -m, --min-remove N    only process files with at least N unwanted subtitle tracks
-                        (default 1)
+                        (default 1); skipped files are only counted in the summary
   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
   -H, --break-hardlinks also process files with other hard links (breaks those links)
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
