@@ -488,11 +488,11 @@ copy_owner() {
   echo "      note: $3: owner not preserved: $(stat -c %U:%G -- "$1") -> $(stat -c %U:%G -- "$2") (${err##*: })" >&2
 }
 
-# Gives $2 the mode of $1; $3 names the file in messages. Shares with ACLs (e.g. TrueNAS aclmode=restricted) refuse
-# chmod even for root, so a failed chmod is accepted with a warning, but only if $2
-# grants nothing that $1 does not; otherwise a private file could become readable by
-# others. On ACL datasets the mode is derived from the ACL, so a file that inherited
-# the original's ACL passes.
+# Gives $2 the mode of $1; $3 names the file in messages. Shares with ACLs (e.g. TrueNAS
+# aclmode=restricted) refuse chmod even for root, so a failed chmod is accepted with a
+# warning, but only if $2 grants nothing that $1 does not; otherwise a private file could
+# become readable by others. On ACL datasets the mode is derived from the ACL, so a file
+# that inherited the original's ACL passes.
 copy_mode() {
   local old new err
   old="$(stat -c %a -- "$1")" && new="$(stat -c %a -- "$2")" || return 1
