@@ -38,8 +38,8 @@
 #       on the next run.
 #
 # Usage:
-#   ./reduce_subtitles.sh [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
-#   ./reduce_subtitles.sh [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
+#   ./reduce_subtitles.sh [-n] [-v] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
+#   ./reduce_subtitles.sh [-n] [-v] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
 #
 # Options:
 #   -n, --dry-run         only list what would be changed, change nothing (except
@@ -49,7 +49,8 @@
 #   -m, --min-remove N    only process files with at least N unwanted subtitle tracks
 #                         (default 1); remuxing rewrites the whole file, so a higher value
 #                         skips files where only a few small tracks would go; such
-#                         files are not listed, only counted in the summary
+#                         files are only counted in the summary (listed with -v)
+#   -v, --verbose         also list each file skipped by --min-remove
 #   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
 #   -H, --break-hardlinks also process files with other hard links (breaks those links)
 #   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
@@ -98,6 +99,7 @@ fi
 KEEP_LANGS="ger eng"
 MIN_REMOVE=1
 DRY_RUN=0
+VERBOSE=0
 NO_BACKUP=0
 BREAK_HARDLINKS=0
 LOCK_FILE=/tmp/reduce_subtitles.lock
@@ -109,8 +111,8 @@ TMP_SUFFIX=.reduce-subs.tmp
 
 usage() {
   cat <<EOF
-Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
-       $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
+Usage: $0 [-n] [-v] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir> <backup_dir>
+       $0 [-n] [-v] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] -B <library_dir>
   -n, --dry-run         only list what would be changed, change nothing (except
                         writing the log file)
   -k, --keep LANGS      space- or comma-separated subtitle languages to keep (empty = remove all)
@@ -120,6 +122,8 @@ Usage: $0 [-n] [-k LANGS] [-m N] [-l PATH] [-L PATH|--no-log] [-H] <library_dir>
                         3-letter codes outside ISO 639-2 print a warning
   -m, --min-remove N    only process files with at least N unwanted subtitle tracks
                         (default 1); skipped files are only counted in the summary
+                        (listed with -v)
+  -v, --verbose         also list each file skipped by --min-remove
   -B, --no-backup       keep no backup of the originals (no <backup_dir> argument)
   -H, --break-hardlinks also process files with other hard links (breaks those links)
   -l, --lock-file PATH  lock file path (default /tmp/reduce_subtitles.lock)
@@ -138,6 +142,7 @@ orig_args=("$@")
 while (( $# )); do
   case "$1" in
     -n|--dry-run) DRY_RUN=1; shift ;;
+    -v|--verbose) VERBOSE=1; shift ;;
     -k|--keep)
       (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
       KEEP_LANGS="$2"; shift 2 ;;
@@ -631,8 +636,12 @@ while IFS= read -r -d '' f; do
     continue
   fi
 
-  # Counted only; a line per file would flood large libraries.
+  # Listed only with -v; a line per file would flood large libraries.
   if (( total - keep < MIN_REMOVE )); then
+    if (( VERBOSE )); then
+      s=s; (( total - keep == 1 )) && s=""
+      echo "SKIP  $rel  ($((total - keep)) unwanted track$s, below --min-remove $MIN_REMOVE)"
+    fi
     below_min=$((below_min + 1))
     continue
   fi
