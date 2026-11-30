@@ -510,7 +510,7 @@ is_wanted() {
 # mkvmerge exit code 1 means warnings only; the result is verified afterwards anyway.
 remux_mkv() {   # <in> <out> <track selection args...>
   local rc=0
-  mkvmerge "${mkvmerge_progress[@]}" -o "$2" "${@:3}" "$1" </dev/null || rc=$?
+  mkvmerge --output-charset UTF-8 "${mkvmerge_progress[@]}" -o "$2" "${@:3}" "$1" </dev/null || rc=$?
   (( rc <= 1 ))
 }
 
