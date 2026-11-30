@@ -483,6 +483,13 @@ copy_owner() {
   echo "      note: owner not preserved: $(stat -c %U:%G -- "$1") -> $(stat -c %U:%G -- "$2")" >&2
 }
 
+# Gives $2 the mode of $1. Shares with ACLs (e.g. TrueNAS aclmode=restricted) refuse
+# chmod even for root; the ACL then governs access, so warn instead of failing.
+copy_mode() {
+  chmod --reference="$1" -- "$2" 2>/dev/null && return 0
+  echo "      note: mode not preserved: $(stat -c %A -- "$1") -> $(stat -c %A -- "$2")" >&2
+}
+
 # Max allowed duration difference (seconds) between original and new file.
 DURATION_TOLERANCE=2
 
@@ -728,7 +735,7 @@ while IFS= read -r -d '' f; do
   if "${remux[@]}" && [[ -s "$tmp" ]] \
      && verify_output "$f" "$tmp" "$keep" \
      && copy_owner "$f" "$tmp" \
-     && chmod --reference="$f" -- "$tmp" \
+     && copy_mode "$f" "$tmp" \
      && { [[ -z "$dest" ]] || { mkdir -p -- "$(dirname -- "$dest")" \
             && { [[ "$dest" -ef "$f" ]] || { backup_copy "$f" "$dest" && new_backup="$dest"; }; }; }; } \
      && mv -f -- "$tmp" "$f"; then
