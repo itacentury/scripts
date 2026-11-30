@@ -23,8 +23,10 @@
 #       files can carry (MP4 stores plain 3-letter codes). An unknown 2-letter code is an
 #       error; a 3-letter code outside ISO 639-2 (e.g. "yue" or a typo) gives a warning.
 # Files that already contain only wanted subtitles (or none) are left untouched.
-# A rewritten file keeps the original's owner, group and mode, but not its xattrs or ACLs
-# (e.g. SELinux labels, NAS ACLs); its mtime becomes the time of the run.
+# A rewritten file keeps the original's owner, group and mode where the filesystem allows
+# it (a note is printed otherwise; a mode that would grant more access fails the file),
+# but not its xattrs or ACLs (e.g. SELinux labels, NAS ACLs); its mtime becomes the time
+# of the run.
 # Originals are moved to a backup directory (keeping the folder structure), unless
 # --no-backup is given: then originals are replaced (still only after a successful check).
 # If a backup with the same name already exists (e.g. from an earlier run), the next free
