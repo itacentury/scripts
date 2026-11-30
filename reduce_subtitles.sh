@@ -484,10 +484,19 @@ copy_owner() {
 }
 
 # Gives $2 the mode of $1. Shares with ACLs (e.g. TrueNAS aclmode=restricted) refuse
-# chmod even for root; the ACL then governs access, so warn instead of failing.
+# chmod even for root, so a failed chmod is accepted with a warning, but only if $2
+# grants nothing that $1 does not; otherwise a private file could become readable by
+# others. On ACL datasets the mode is derived from the ACL, so a file that inherited
+# the original's ACL passes.
 copy_mode() {
   chmod --reference="$1" -- "$2" 2>/dev/null && return 0
-  echo "      note: mode not preserved: $(stat -c %A -- "$1") -> $(stat -c %A -- "$2")" >&2
+  local old new
+  old="$(stat -c %a -- "$1")" new="$(stat -c %a -- "$2")"
+  if (( (8#$new & ~8#$old) & 8#7777 )); then
+    echo "      check: mode $old -> $new would widen access" >&2
+    return 1
+  fi
+  echo "      note: mode not preserved: $old -> $new" >&2
 }
 
 # Max allowed duration difference (seconds) between original and new file.
