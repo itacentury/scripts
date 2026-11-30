@@ -249,7 +249,7 @@ if (( ! NO_LOG )); then
   echo "Log file: $LOG_FILE"
 fi
 if (( no_utf8_locale )); then
-  echo "Warning: no UTF-8 locale available; files with non-ASCII paths will fail." >&2
+  echo "Warning: no UTF-8 locale available; files with non-ASCII paths will fail."
 fi
 
 # Language tags are normalised to ISO 639-2/B, the form mkvmerge reports; ffprobe returns
