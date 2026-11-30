@@ -260,7 +260,8 @@ declare -A lang_t2b=(
   [msa]=may [fas]=per [ron]=rum [slk]=slo [bod]=tib [cym]=wel
 )
 # ISO 639-1 -> 639-2/B, all 184 codes as listed by 'mkvmerge --list-languages'. Hardcoded
-# because mkvmerge truncates that list in a non-UTF-8 locale.
+# because mkvmerge truncates that list in a non-UTF-8 locale (if no UTF-8 locale is
+# available).
 declare -A lang_1to2=(
   [aa]=aar [ab]=abk [ae]=ave [af]=afr [ak]=aka [am]=amh [an]=arg [ar]=ara [as]=asm
   [av]=ava [ay]=aym [az]=aze [ba]=bak [be]=bel [bg]=bul [bh]=bih [bi]=bis [bm]=bam
