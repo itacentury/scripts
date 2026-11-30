@@ -182,7 +182,10 @@ if [[ $# -ne $(( NO_BACKUP ? 1 : 2 )) ]]; then
 fi
 
 for cmd in ffmpeg ffprobe mkvmerge jq flock realpath; do
-  command -v "$cmd" >/dev/null || { echo "Error: '$cmd' not found." >&2; exit 1; }
+  command -v "$cmd" >/dev/null && continue
+  hint=""
+  [[ $cmd == mkvmerge ]] && hint=" (install the mkvtoolnix package)"
+  echo "Error: '$cmd' not found$hint." >&2; exit 1
 done
 
 # Checked before the log redirect below turns stderr into a pipe.
