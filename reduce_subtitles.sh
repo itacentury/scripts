@@ -478,7 +478,7 @@ probe_subtitles() {
     return
   fi
   local json rc=0
-  json="$(mkvmerge -J "$2" </dev/null)" || rc=$?
+  json="$(mkvmerge --output-charset UTF-8 -J "$2" </dev/null)" || rc=$?
   (( rc <= 1 )) || return 1   # 1 = warnings only
   jq -r 'if .container.recognized != true then error("not recognized") else
            .tracks[] | select(.type == "subtitles")
