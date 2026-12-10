@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -82,12 +83,14 @@ def ffmpeg(*args: str) -> None:
     subprocess.run(["ffmpeg", "-y", "-v", "error", *args], check=True)
 
 
-def make_video(path: Path, size: str = "320x180", skip_frames: int = 0) -> None:
+def make_video(
+    path: Path, size: str = "320x180", skip_frames: int = 0, fps: str = str(FPS)
+) -> None:
     """testsrc2 with a tone; skip_frames drops the first frames, so the content comes earlier."""
     ffmpeg(
-        "-f", "lavfi", "-i", f"testsrc2=size=320x180:rate={FPS}:duration={LENGTH + 1}",
+        "-f", "lavfi", "-i", f"testsrc2=size=320x180:rate={fps}:duration={LENGTH + 1}",
         "-f", "lavfi", "-i", f"sine=duration={LENGTH}",
-        "-vf", f"select=gte(n\\,{skip_frames}),setpts=N/{FPS}/TB,scale={size}",
+        "-vf", f"select=gte(n\\,{skip_frames}),setpts=N/({fps})/TB,scale={size}",
         "-t", str(LENGTH), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path),
     )  # fmt: skip
 
@@ -103,14 +106,28 @@ def stream_starts(path: Path) -> list[float]:
 
 
 @needs_tools
-def test_measure_offset_sign(tmp_path: Path) -> None:
+@pytest.mark.parametrize("fps", [str(FPS), "24000/1001"])
+def test_measure_offset_sign(tmp_path: Path, fps: str) -> None:
     main_path: Path = tmp_path / "M - Deutsch.mkv"
     other_path: Path = tmp_path / "M - English.mkv"
-    make_video(main_path)
-    make_video(other_path, skip_frames=5)  # shows every frame 5 frames (0.2 s) earlier
+    make_video(main_path, fps=fps)
+    make_video(other_path, skip_frames=5, fps=fps)  # shows every frame 5 frames earlier
     ok, offset, info = m.measure_offset(m.MediaFile(main_path), m.MediaFile(other_path))
     assert ok, info
-    assert offset == pytest.approx(-5 / FPS, abs=1e-6)
+    assert offset == pytest.approx(-5 / float(Fraction(fps)), abs=1e-6)
+
+
+@needs_tools
+@pytest.mark.parametrize("partner_ext", [".mkv", ".mp4"])
+def test_measure_offset_in_sync_23976(tmp_path: Path, partner_ext: str) -> None:
+    """3 s is no whole number of frames at 23.976 fps; ms-rounded MKV timestamps must not bias."""
+    main_path: Path = tmp_path / "M - Deutsch.mkv"
+    other_path: Path = tmp_path / f"M - English{partner_ext}"
+    make_video(main_path, fps="24000/1001")
+    make_video(other_path, fps="24000/1001")
+    ok, offset, info = m.measure_offset(m.MediaFile(main_path), m.MediaFile(other_path))
+    assert ok, info
+    assert offset == 0.0, info
 
 
 @needs_tools

@@ -354,11 +354,16 @@ def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | Non
     """
     fps: Fraction = main.fps or Fraction(25)
     frame: float = 1 / float(fps)
+    n_search: int = round(SYNC_SEARCH * fps)
     offsets: list[float] = []
     errors: list[str] = []
     for p in SYNC_POINTS:
-        t: float = p * main.duration
-        start: float = max(t - SYNC_SEARCH, 0)
+        # Both reads start on main's frame grid, a quarter frame before a frame: the decoded
+        # frames then do not depend on how the seek and the fps filter treat frames near the
+        # start, nor on ms-rounded timestamps, and the window has the same phase as the clip.
+        i: int = max(round(p * main.duration * fps), 1)
+        t: float = (i - 0.25) * frame
+        start: float = t - min(n_search, i) * frame
         try:
             clip: Frames = read_frames(main.path, t, SYNC_CLIP, fps)
             window: Frames = read_frames(
