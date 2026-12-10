@@ -762,9 +762,11 @@ def run(args: Args) -> None:
         sys.exit(f"Folder not found: {source}")
     # The parent keeps e.g. two shows' "Season 01" folders apart. When -r descends into
     # subfolders with videos (a show folder), they do that, so a season ends up at
-    # <show>/<season> either way.
-    has_video_subfolders: bool = args.recursive and any(
-        p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS for p in source.glob("*/**/*")
+    # <show>/<season> either way. Only needed for the default, so -o skips the scan.
+    has_video_subfolders: bool = (
+        not args.output
+        and args.recursive
+        and any(p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS for p in source.glob("*/**/*"))
     )
     default_out: Path = Path.home() / "emby_merged"
     if not has_video_subfolders:
