@@ -246,7 +246,7 @@ def compare(main: MediaFile, other: MediaFile, tolerance: float) -> tuple[bool, 
 
 
 def merge(
-    main: MediaFile, partners: list[MediaFile], target: Path, default_lang: str
+    main: MediaFile, partners: list[MediaFile], target: Path, default_lang: str, tolerance: float
 ) -> tuple[bool, str]:
     files: list[MediaFile] = [main, *partners]
     langs: list[str | None] = [f.lang for f in files]
@@ -290,7 +290,8 @@ def merge(
     result: dict[str, Any] = run_json(["mkvmerge", "-J", str(part)])
     n_audio: int = sum(1 for t in result["tracks"] if t["type"] == "audio")
     duration: float = result.get("container", {}).get("properties", {}).get("duration", 0) / 1e9
-    if n_audio != len(files) or (duration and abs(duration - main.duration) > 2):
+    # The container lasts as long as its longest track, which may be a partner's audio.
+    if n_audio != len(files) or (duration and abs(duration - main.duration) > max(tolerance, 2)):
         part.unlink(missing_ok=True)
         return False, f"sanity check failed ({n_audio} audio tracks, {duration:.1f} s)"
     part.rename(target)
@@ -396,7 +397,7 @@ def process_folder(  # noqa: PLR0912, PLR0915 - one linear pipeline per group
             continue
         out_folder.mkdir(parents=True, exist_ok=True)
         print("  … merging", flush=True)
-        ok, info = merge(main, partners, target, args.default_lang)
+        ok, info = merge(main, partners, target, args.default_lang, args.tolerance)
         print(f"  {'✓ done: ' + str(target) if ok else '✗ ' + info}")
         report.append((name, "merged" if ok else "error", info))
 
