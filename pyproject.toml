@@ -2,6 +2,7 @@
 name = "scripts"
 version = "0.1.0"
 description = "Media maintenance scripts (MKV/MP4 subtitle and audio track tools)"
+license = "GPL-3.0-or-later"
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=2.4.6",
