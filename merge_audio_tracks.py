@@ -285,7 +285,9 @@ def merge(
     # kills mkvmerge before re-raising.
     try:
         r: subprocess.CompletedProcess[str] = run_tool(cmd)
-        if r.returncode >= 2:
+        if r.returncode < 0:
+            return False, f"mkvmerge killed by signal {-r.returncode}"
+        if r.returncode not in (0, 1):
             errors: list[str] = [line for line in r.stdout.splitlines() if "Error" in line]
             return False, (errors[-1] if errors else r.stdout.strip()[-300:])
 
