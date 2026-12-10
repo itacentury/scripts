@@ -599,7 +599,11 @@ def run(args: Args) -> None:
     ).resolve()
     # Output names (<base>.mkv) can equal unsuffixed inputs; --overwrite would replace them.
     # samefile also catches other spellings (case-insensitive mounts, bind mounts).
-    if out == source or (out.exists() and out.samefile(source)):
+    try:
+        same: bool = out == source or (out.exists() and out.samefile(source))
+    except OSError as e:
+        sys.exit(f"Output folder {out}: {e}")
+    if same:
         sys.exit(f"Output folder must differ from the source folder: {out}")
 
     folders: list[Path] = [source]
