@@ -44,8 +44,8 @@ Target version is Python 3.11 (`requires-python`, ruff and mypy targets).
 - **Naming:** descriptive names; avoid ambiguous abbreviations and never abbreviate by deleting
   letters within a word. Conventional short names in tiny scopes are fine (`e` in `except`, a
   loop index `i`).
-- **Comprehensions:** multiple `for` clauses only for a simple flatten; no filter expressions
-  with complex logic — optimise for readability, not conciseness.
+- **Comprehensions:** multiple `for` clauses only for a simple flatten or cross product; no
+  filter expressions with complex logic — optimise for readability, not conciseness.
 - Use generators to iterate without holding the whole sequence in memory.
 - **Lambdas:** if the body spans multiple lines or exceeds ~60–80 chars, use a named nested
   function instead.
