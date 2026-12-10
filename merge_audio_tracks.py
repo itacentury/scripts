@@ -174,9 +174,10 @@ class MediaFile:
     suffix_lang: str | None
     lang: str | None
     track: int | None  # selected audio track ID (mkvmerge numbering)
-    warning: str | None
+    warnings: list[str]
     sync_ms: int  # mkvmerge --sync delay for the selected audio track
     start_delays: dict[int, float]  # audio track ID -> start after the video (MP4/MOV only)
+    delay_error: str | None  # why start_delays could not be read
     duration: float
     width: int
     height: int
@@ -190,7 +191,8 @@ class MediaFile:
         self.base, self.suffix_lang = split_name(path.stem)
         self.lang = None
         self.track = None
-        self.warning = None
+        self.warnings = []
+        self.delay_error = None
         self.sync_ms = 0
 
         ff: dict[str, Any] = run_json(
@@ -248,6 +250,11 @@ class MediaFile:
             if len(ff_audio) == len(self.audio):
                 for a, s in zip(self.audio, ff_audio, strict=True):
                     self.start_delays[a["id"]] = float(s.get("start_time") or 0) - v_start
+            else:
+                self.delay_error = (
+                    f"audio start delay not readable (ffprobe lists {len(ff_audio)}, mkvmerge "
+                    f"{len(self.audio)} audio tracks) - a delayed track stays out of sync"
+                )
 
     @property
     def pixels(self) -> int:
@@ -274,7 +281,7 @@ class MediaFile:
         elif len(self.audio) == 1:
             track = self.audio[0]
             if track["lang"] and track["lang"] != self.lang:
-                self.warning = (
+                self.warnings.append(
                     f"audio track is tagged '{track['lang']}', file name says "
                     f"'{self.lang}' - using it anyway (only audio track)"
                 )
@@ -584,8 +591,8 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         report.append((name, "skipped", reason))
         return
     for f in group:
-        if f.warning:
-            print(f"  ⚠ {f.path.name}: {f.warning}")
+        for w in f.warnings:
+            print(f"  ⚠ {f.path.name}: {w}")
 
     main: MediaFile = max(group, key=lambda f: (f.pixels, f.path.stat().st_size))
     print(f"  video from: {main.path.name} ({main.width}x{main.height}), audio ID {main.track}")
@@ -613,6 +620,9 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
             f"  {'✓' if ok else '✗'} {lang_name(f.lang)}: {reason}"
             + (f", audio ID {f.track}" if ok else "")
         )
+        if ok and f.delay_error:  # the main file keeps its video, so only partners lose it
+            f.warnings.append(f.delay_error)
+            print(f"  ⚠ {f.path.name}: {f.delay_error}")
         (accepted if ok else rejected).append((f, reason))
     if not accepted:
         report.append((name, "skipped", "; ".join(r for _, r in rejected)))
@@ -625,7 +635,7 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         w
         for f in [main, *partners]
         for w in (
-            f"{f.path.name}: {f.warning}" if f.warning else "",
+            *(f"{f.path.name}: {w}" for w in f.warnings),
             f"{lang_name(f.lang)}: {unverified[f]}" if f in unverified else "",
         )
         if w
