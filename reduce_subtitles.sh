@@ -234,6 +234,7 @@ if (( ! NO_LOG )); then
   # out of order. A separate sh: bash does not keep trap '' INT for commands run from a
   # process substitution. tee writes via the inherited fd, never via /dev/fd/3: on Linux
   # that path re-opens (and truncates) a redirected file. /dev/fd/5 is the pipe to sed.
+  # shellcheck disable=SC2016  # expanded later by sh -c, not here
   log_sink='trap "" INT TERM HUP
             { tee --output-error=warn /dev/fd/5 >&"$2"; } 5>&1 |
               sed -u "s/\r\$//; s/.*\r//" >>"$1"'
@@ -434,6 +435,7 @@ cleanup() {
   return 0
 }
 # cleanup also runs after a failed pass; this runs only once, at exit.
+# shellcheck disable=SC2329  # invoked via trap EXIT
 on_exit() {
   local rc=$?
   # A find blocked on a full pipe would keep the stderr logger open (see finish_log).
@@ -547,6 +549,7 @@ is_wanted() {
 }
 
 # mkvmerge exit code 1 means warnings only; the result is verified afterwards anyway.
+# shellcheck disable=SC2329  # invoked indirectly via the remux array
 remux_mkv() {   # <in> <out> <track selection args...>
   local rc=0
   mkvmerge --output-charset UTF-8 "${mkvmerge_progress[@]}" -o "$2" "${@:3}" "$1" </dev/null || rc=$?
