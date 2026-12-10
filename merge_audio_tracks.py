@@ -60,7 +60,8 @@ SYNC_SEARCH: float = 3.0  # seconds searched before and after in the partner
 SYNC_MIN_CORR: float = 0.8  # the best match must correlate at least this well
 SYNC_MIN_MARGIN: float = 0.005  # and beat shifts > 2 frames away by this much (not static)
 SYNC_MIN_POINTS: int = 2  # usable points needed to trust the result
-START_TOLERANCE: float = 0.05  # allowed error of a partner's audio start in the result (s)
+START_TOLERANCE: float = 0.05  # allowed error of a partner's audio start in the result (s),
+# or one audio frame if longer and the start was cut (negative --sync)
 FRAME_SIZE: tuple[int, int] = (32, 18)
 
 # mkvmerge decodes paths and encodes output with the locale's charset; in a non-UTF-8
@@ -418,6 +419,41 @@ def track_label(f: MediaFile) -> str:
     return lang_name(f.lang) + (f" {f.sync_ms:+d} ms" if f.sync_ms else "")
 
 
+def first_packet_duration(path: Path, audio_index: int) -> float:
+    packets: list[dict[str, Any]] = run_json(
+        ["ffprobe", "-v", "error", "-of", "json", "-select_streams", f"a:{audio_index}",
+         "-read_intervals", "%+#1", "-show_entries", "packet=duration_time", str(path)]
+    ).get("packets", [])  # fmt: skip
+    return float(packets[0].get("duration_time") or 0) if packets else 0.0
+
+
+def check_starts(part: Path, ordered: list[tuple[int, MediaFile]]) -> str | None:
+    """
+    MP4/MOV partners: their start delay must end up in the result exactly once, whatever
+    mkvmerge does with it when the video is dropped. Returns what is wrong, if anything.
+    """
+    streams: list[dict[str, Any]] = run_json(
+        ["ffprobe", "-v", "error", "-of", "json", "-show_entries",
+         "stream=codec_type,start_time", str(part)]
+    ).get("streams", [])  # fmt: skip
+    v_start: float = next(
+        (float(s.get("start_time") or 0) for s in streams if s.get("codec_type") == "video"),
+        0.0,
+    )
+    starts: list[float] = [
+        float(s.get("start_time") or 0) - v_start for s in streams if s.get("codec_type") == "audio"
+    ]
+    # A negative --sync drops whole packets, so the first one left may start up to one
+    # codec frame late: ~25 ms for AAC or AC-3, but ~90 ms for FLAC or ALAC.
+    for k, ((i, f), start) in enumerate(zip(ordered, starts, strict=False)):
+        expected: float = max(f.sync_ms, 0) / 1000
+        if i == 0 or not f.start_delays or abs(start - expected) <= START_TOLERANCE:
+            continue
+        if f.sync_ms >= 0 or abs(start - expected) > first_packet_duration(part, k):
+            return f"{lang_name(f.lang)} starts at {start:.3f} s, expected {expected:.3f} s"
+    return None
+
+
 def merge(
     main: MediaFile, partners: list[MediaFile], target: Path, default_lang: str, tolerance: float
 ) -> tuple[bool, str]:
@@ -476,28 +512,9 @@ def merge(
         allowed: float = max(tolerance, 2) + max(abs(f.sync_ms) for f in files) / 1000
         if n_audio != len(files) or abs(duration - main.duration) > allowed:
             return False, f"sanity check failed ({n_audio} audio tracks, {duration:.1f} s)"
-        # MP4/MOV partners: their start delay must end up in the result exactly once,
-        # whatever mkvmerge does with it when the video is dropped.
-        streams: list[dict[str, Any]] = run_json(
-            ["ffprobe", "-v", "error", "-of", "json", "-show_entries",
-             "stream=codec_type,start_time", str(part)]
-        ).get("streams", [])  # fmt: skip
-        v_start: float = next(
-            (float(s.get("start_time") or 0) for s in streams if s.get("codec_type") == "video"),
-            0.0,
-        )
-        starts: list[float] = [
-            float(s.get("start_time") or 0) - v_start
-            for s in streams
-            if s.get("codec_type") == "audio"
-        ]
-        for (i, f), start in zip(ordered, starts, strict=False):
-            expected: float = max(f.sync_ms, 0) / 1000
-            if i > 0 and f.start_delays and abs(start - expected) > START_TOLERANCE:
-                return False, (
-                    f"sanity check failed ({lang_name(f.lang)} starts at {start:.3f} s, "
-                    f"expected {expected:.3f} s)"
-                )
+        error: str | None = check_starts(part, ordered)
+        if error:
+            return False, f"sanity check failed ({error})"
         part.rename(target)
     finally:
         part.unlink(missing_ok=True)
