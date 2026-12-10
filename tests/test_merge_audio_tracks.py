@@ -169,6 +169,35 @@ def test_mp4_partner_keeps_audio_delay(tmp_path: Path) -> None:
     assert english == pytest.approx(audio_start - video_start, abs=0.002)
 
 
+@needs_tools
+def test_alac_partner_start_within_one_frame(tmp_path: Path) -> None:
+    """
+    A negative sync cuts ALAC at its next ~93 ms frame boundary. mkvmerge laces ALAC, so the
+    frame length must come from the partner file, not the result.
+    """
+    src: Path = tmp_path / "src"
+    src.mkdir()
+    # The partner shows every frame 4 frames later; with its 50 ms audio delay: sync -110 ms
+    make_video(src / "M - Deutsch.mkv", size="640x360")
+    ffmpeg(
+        "-f", "lavfi", "-i", f"testsrc2=size=320x180:rate={FPS}:duration={LENGTH + 1}",
+        "-itsoffset", "0.05", "-f", "lavfi", "-i", f"sine=duration={LENGTH - 1}",
+        "-map", "0", "-map", "1", "-vf", "tpad=start=4:start_mode=clone", "-t", str(LENGTH + 1),
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "alac", str(src / "M - English.mp4"),
+    )  # fmt: skip
+
+    out: Path = tmp_path / "out"
+    r: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, str(SCRIPT), str(src), "-o", str(out), "--no-log"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert (out / "M.mkv").exists(), r.stdout + r.stderr
+    _, _, english = stream_starts(out / "M.mkv")
+    assert m.START_TOLERANCE < english <= 0.093  # only the one-frame allowance accepts it
+
+
 def test_script_dependencies_match_pyproject() -> None:
     """The PEP 723 header keeps the script standalone; it must not drift from pyproject."""
     block: re.Match[str] | None = re.search(

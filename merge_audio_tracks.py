@@ -448,12 +448,16 @@ def check_starts(part: Path, ordered: list[tuple[int, MediaFile]]) -> str | None
         float(s.get("start_time") or 0) - v_start for s in streams if s.get("codec_type") == "audio"
     ]
     # A negative --sync drops whole packets, so the first one left may start up to one
-    # codec frame late: ~25 ms for AAC or AC-3, but ~90 ms for FLAC or ALAC.
-    for k, ((i, f), start) in enumerate(zip(ordered, starts, strict=True)):
+    # codec frame late: ~25 ms for AAC or AC-3, but ~90 ms for FLAC or ALAC. The frame length
+    # is read from the partner file: mkvmerge laces FLAC and ALAC, and ffprobe then reports no
+    # packet durations in the result.
+    for (i, f), start in zip(ordered, starts, strict=True):
         expected: float = max(f.sync_ms, 0) / 1000
         if i == 0 or not f.start_delays or abs(start - expected) <= START_TOLERANCE:
             continue
-        if f.sync_ms >= 0 or abs(start - expected) > first_packet_duration(part, k):
+        # ffprobe lists the audio tracks in mkvmerge's order, as start_delays relies on too
+        index: int = next(n for n, a in enumerate(f.audio) if a["id"] == f.track)
+        if f.sync_ms >= 0 or abs(start - expected) > first_packet_duration(f.path, index):
             return f"{lang_name(f.lang)} starts at {start:.3f} s, expected {expected:.3f} s"
     return None
 
