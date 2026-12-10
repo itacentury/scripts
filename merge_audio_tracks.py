@@ -123,12 +123,13 @@ def split_name(stem: str) -> tuple[str, str | None]:
         base: str
         suffix: str
         base, suffix = stem.rsplit(" - ", 1)
-        # 2-letter suffixes are too often titles ('Stephen King - It', '... - Es',
-        # '... - En-Garde'); checked before the hyphen, where normalize_lang splits.
-        # Region-coded ones ('de-DE', 'en-US') are kept.
+        # 2-letter suffixes are too often titles ('Stephen King - It', '... - Es').
+        # A hyphen is only accepted for a region code ('de-DE', 'en-US'): normalize_lang
+        # would read 'En-Garde' as 'en' and 'Deutsch-Englisch' as German only.
         parts: list[str] = suffix.strip().split("-")
         region_coded: bool = len(parts) == 2 and len(parts[1]) == 2 and parts[1].isalpha()
-        lang: str | None = normalize_lang(suffix) if len(parts[0]) > 2 or region_coded else None
+        single: bool = len(parts) == 1 and len(parts[0]) > 2
+        lang: str | None = normalize_lang(suffix) if single or region_coded else None
         if lang:
             return base.strip(), lang
     return stem.strip(), None
