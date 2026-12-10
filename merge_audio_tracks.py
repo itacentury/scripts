@@ -45,7 +45,8 @@ LOG_KEEP: int = 30  # newest default log files kept per kind, real or dry run (c
 # locale (e.g. C/POSIX) it cannot open non-ASCII paths and truncates its JSON.
 TOOL_ENV: dict[str, str] = {**os.environ, "LC_ALL": "C.UTF-8"}
 
-# Canonical ISO 639-2 code -> spellings that appear as file suffixes or track tags
+# Canonical ISO 639-2 code -> spellings that appear as file suffixes or track tags.
+# 2-letter codes are accepted in tags and options only (see split_name).
 LANGUAGES: dict[str, list[str]] = {
     "ger": ["deutsch", "german", "ger", "deu", "de", "dt"],
     "eng": ["english", "englisch", "eng", "en"],
@@ -100,7 +101,8 @@ def split_name(stem: str) -> tuple[str, str | None]:
         base: str
         suffix: str
         base, suffix = stem.rsplit(" - ", 1)
-        lang: str | None = normalize_lang(suffix)
+        # 2-letter suffixes are too often titles ('Stephen King - It', '... - Es').
+        lang: str | None = normalize_lang(suffix) if len(suffix.strip()) > 2 else None
         if lang:
             return base.strip(), lang
     return stem.strip(), None
