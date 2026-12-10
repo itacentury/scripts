@@ -197,14 +197,15 @@ class MediaFile:
         return self.width * self.height
 
     def detect_lang(self, no_suffix_lang: str | None) -> str | None:
+        # An explicit --no-suffix-lang beats the tags: it is passed because tags are wrong.
         if self.suffix_lang:
             self.lang = self.suffix_lang
+        elif no_suffix_lang:
+            self.lang = no_suffix_lang
         else:
             tags: set[str | None] = {a["lang"] for a in self.audio}
             if len(tags) == 1 and None not in tags:
                 self.lang = tags.pop()
-            elif no_suffix_lang:
-                self.lang = no_suffix_lang
         return self.lang
 
     def select_track(self) -> int | None:
