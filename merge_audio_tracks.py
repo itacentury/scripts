@@ -142,6 +142,15 @@ def fps_text(fps: Fraction | None) -> str:
     return f"{float(fps):.3f}".rstrip("0").rstrip(".") if fps else "?"
 
 
+def parse_rate(text: str | None) -> Fraction | None:
+    """'30000/1001' -> Fraction; '0/0', '0/1' or garbage -> None"""
+    try:
+        rate: Fraction = Fraction(text or "0")
+    except (ValueError, ZeroDivisionError):
+        return None
+    return rate or None
+
+
 def run_tool(cmd: list[str]) -> subprocess.CompletedProcess[str]:
     # Callers interpret the exit code themselves (mkvmerge uses 1 for warnings).
     return subprocess.run(
@@ -169,7 +178,8 @@ class MediaFile:
     duration: float
     width: int
     height: int
-    fps: Fraction | None
+    fps: Fraction | None  # used to sample frames
+    rates: list[Fraction]  # average and base frame rate, compared between versions
     video_ids: list[int]
     audio: list[AudioTrack]
 
@@ -203,10 +213,12 @@ class MediaFile:
         v: dict[str, Any] = video[0] if video else {}
         self.width = v.get("width", 0)
         self.height = v.get("height", 0)
-        try:
-            self.fps = Fraction(v.get("r_frame_rate", "0/1"))
-        except (ValueError, ZeroDivisionError):
-            self.fps = None
+        # r_frame_rate is the timebase-like base rate: for VFR or soft-telecined video it can
+        # be a multiple of the real rate. The average is closer to what is shown.
+        avg: Fraction | None = parse_rate(v.get("avg_frame_rate"))
+        base: Fraction | None = parse_rate(v.get("r_frame_rate"))
+        self.fps = avg or base
+        self.rates = [r for r in (avg, base) if r]
 
         mkv: dict[str, Any] = run_json(["mkvmerge", "-J", str(path)])
         tracks: list[dict[str, Any]] = mkv.get("tracks", [])
@@ -272,7 +284,7 @@ class MediaFile:
 def compare(main: MediaFile, other: MediaFile, tolerance: float) -> tuple[bool, str]:
     if not main.fps or not other.fps:
         return False, "frame rate not readable"
-    if abs(float(main.fps) - float(other.fps)) > 0.01:
+    if not any(abs(float(a) - float(b)) <= 0.01 for a in main.rates for b in other.rates):
         ratio: float = main.duration / other.duration if other.duration else 0
         hint: str = (
             " - probably PAL speedup, audio would have to be stretched"
