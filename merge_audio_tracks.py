@@ -19,6 +19,7 @@ Steps for each episode/movie:
      a varying one means a different cut. Scenes without enough distinct content (black,
      static, differently cropped) are skipped; if too few remain, only a warning is printed.
   4. Video from the file with the highest resolution, audio tracks of the other files added
+     (MP4/MOV audio that starts after its video keeps that delay)
 The original files are never modified.
 
 Examples:
@@ -164,6 +165,7 @@ class MediaFile:
     track: int | None  # selected audio track ID (mkvmerge numbering)
     warning: str | None
     sync_ms: int  # mkvmerge --sync delay for the selected audio track
+    start_delays: dict[int, float]  # audio track ID -> start after the video (MP4/MOV only)
     duration: float
     width: int
     height: int
@@ -187,8 +189,8 @@ class MediaFile:
                 "-of",
                 "json",
                 "-show_entries",
-                "format=duration:stream=index,codec_type,width,height,r_frame_rate"
-                ":stream_disposition=attached_pic",
+                "format=duration:stream=index,codec_type,width,height,r_frame_rate,"
+                "avg_frame_rate,start_time:stream_disposition=attached_pic",
                 str(path),
             ]
         )
@@ -220,6 +222,17 @@ class MediaFile:
             for t in tracks
             if t["type"] == "audio"
         ]
+
+        # mkvmerge moves MP4/MOV audio to 0 when the video is dropped (-D), losing its delay.
+        self.start_delays = {}
+        if mkv.get("container", {}).get("type") == "MP4/QuickTime":
+            v_start: float = float(v.get("start_time") or 0)
+            ff_audio: list[dict[str, Any]] = [
+                s for s in ff.get("streams", []) if s.get("codec_type") == "audio"
+            ]
+            if len(ff_audio) == len(self.audio):
+                for a, s in zip(self.audio, ff_audio, strict=True):
+                    self.start_delays[a["id"]] = float(s.get("start_time") or 0) - v_start
 
     @property
     def pixels(self) -> int:
@@ -532,13 +545,12 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         if f is main:
             continue
         ok, reason = compare(main, f, args.tolerance)
+        offset: float | None = None
         if ok and not args.no_frame_check:
-            offset: float | None
             ok, offset, sync_info = measure_offset(main, f)
             reason = f"{reason}, {sync_info}" if ok else sync_info
-            if offset:
-                # Partner frames come `offset` later, so its audio must start that much earlier.
-                f.sync_ms = round(-offset * 1000)
+        # Partner frames come `offset` later, so its audio must start that much earlier.
+        f.sync_ms = round((f.start_delays.get(cast(int, f.track), 0) - (offset or 0)) * 1000)
         print(
             f"  {'✓' if ok else '✗'} {lang_name(f.lang)}: {reason}"
             + (f", audio ID {f.track}" if ok else "")
