@@ -173,7 +173,8 @@ def test_mp4_partner_keeps_audio_delay(tmp_path: Path) -> None:
 def test_alac_partner_start_within_one_frame(tmp_path: Path) -> None:
     """
     A negative sync cuts ALAC at its next ~93 ms frame boundary. mkvmerge laces ALAC, so the
-    frame length must come from the partner file, not the result.
+    frame length must come from the partner file, not the result. The 0.093 bound is one frame of
+    ffmpeg's ALAC encoder (4096 samples at 44.1 kHz); it must follow if that frame size changes.
     """
     src: Path = tmp_path / "src"
     src.mkdir()
