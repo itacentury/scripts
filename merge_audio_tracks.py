@@ -165,7 +165,10 @@ def run_json(cmd: list[str]) -> dict[str, Any]:
     r: subprocess.CompletedProcess[str] = run_tool(cmd)
     if r.returncode not in (0, 1) or not r.stdout.strip():
         raise RuntimeError(r.stderr.strip() or r.stdout.strip() or "no output")
-    data: dict[str, Any] = json.loads(r.stdout)
+    try:
+        data: dict[str, Any] = json.loads(r.stdout)
+    except json.JSONDecodeError as e:  # e.g. ffprobe exits with 1 after printing "{"
+        raise RuntimeError(r.stderr.strip() or f"unreadable output: {e}") from e
     return data
 
 
