@@ -518,7 +518,7 @@ def parse_args() -> Args:
         "-o",
         "--output",
         help="output folder (default: ~/emby_merged/<parent name>/<folder name>, "
-        "with -r ~/emby_merged/<folder name>)",
+        "with -r on a folder with video subfolders ~/emby_merged/<folder name>)",
     )
     ap.add_argument(
         "-r", "--recursive", action="store_true", help="include subfolders (e.g. all seasons)"
@@ -581,10 +581,14 @@ def run(args: Args) -> None:
     source: Path = Path(args.folder).expanduser().resolve()
     if not source.is_dir():
         sys.exit(f"Folder not found: {source}")
-    # The parent keeps e.g. two shows' "Season 01" folders apart; with -r the subfolders do
-    # that, so a season ends up at <show>/<season> either way.
+    # The parent keeps e.g. two shows' "Season 01" folders apart. When -r descends into
+    # subfolders with videos (a show folder), they do that, so a season ends up at
+    # <show>/<season> either way.
+    has_video_subfolders: bool = args.recursive and any(
+        p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS for p in source.glob("*/**/*")
+    )
     default_out: Path = Path.home() / "emby_merged"
-    if not args.recursive:
+    if not has_video_subfolders:
         default_out /= source.parent.name
     out: Path = (
         Path(args.output).expanduser() if args.output else default_out / source.name
