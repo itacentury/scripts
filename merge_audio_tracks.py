@@ -640,7 +640,7 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         )
         if w
     ]
-    suffix: str = " (unverified)" if warnings else ""
+    suffix: str = " ⚠" if warnings else ""
     details: str = "; ".join([" + ".join(track_label(f) for f in [main, *partners]), *warnings])
 
     if args.dry_run:
