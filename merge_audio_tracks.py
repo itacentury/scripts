@@ -36,17 +36,17 @@ import traceback
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, TextIO, TypedDict, cast
+from typing import Any, TextIO, TypeAlias, TypedDict, cast
 
-VIDEO_EXTENSIONS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts"}
-LOG_KEEP = 30  # newest default log files kept per kind, real or dry run (current included)
+VIDEO_EXTENSIONS: set[str] = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts"}
+LOG_KEEP: int = 30  # newest default log files kept per kind, real or dry run (current included)
 
 # mkvmerge decodes paths and encodes output with the locale's charset; in a non-UTF-8
 # locale (e.g. C/POSIX) it cannot open non-ASCII paths and truncates its JSON.
-TOOL_ENV = {**os.environ, "LC_ALL": "C.UTF-8"}
+TOOL_ENV: dict[str, str] = {**os.environ, "LC_ALL": "C.UTF-8"}
 
 # Canonical ISO 639-2 code -> spellings that appear as file suffixes or track tags
-LANGUAGES = {
+LANGUAGES: dict[str, list[str]] = {
     "ger": ["deutsch", "german", "ger", "deu", "de", "dt"],
     "eng": ["english", "englisch", "eng", "en"],
     "fre": ["französisch", "franzoesisch", "french", "francais", "français", "fre", "fra", "fr"],
@@ -54,7 +54,7 @@ LANGUAGES = {
     "ita": ["italienisch", "italian", "italiano", "ita", "it"],
     "jpn": ["japanisch", "japanese", "jpn", "ja"],
 }
-TRACK_NAMES = {
+TRACK_NAMES: dict[str, str] = {
     "ger": "Deutsch",
     "eng": "English",
     "fre": "Français",
@@ -62,10 +62,10 @@ TRACK_NAMES = {
     "ita": "Italiano",
     "jpn": "日本語",
 }
-ALIASES = {word: code for code, words in LANGUAGES.items() for word in words}
+ALIASES: dict[str, str] = {word: code for code, words in LANGUAGES.items() for word in words}
 
 # (group name, status, details) entries collected for the final summary
-Report = list[tuple[str, str, str]]
+Report: TypeAlias = list[tuple[str, str, str]]
 
 
 class AudioTrack(TypedDict):
@@ -73,6 +73,18 @@ class AudioTrack(TypedDict):
     codec: str
     channels: int
     lang: str | None
+
+
+class Args(argparse.Namespace):
+    folder: str
+    output: str | None
+    recursive: bool
+    no_suffix_lang: str | None
+    default_lang: str
+    tolerance: float
+    dry_run: bool
+    overwrite: bool
+    log_file: str | None
 
 
 def normalize_lang(text: str | None) -> str | None:
@@ -85,8 +97,10 @@ def normalize_lang(text: str | None) -> str | None:
 def split_name(stem: str) -> tuple[str, str | None]:
     """'S01E01 - English' -> ('S01E01', 'eng');  'S01E01' -> ('S01E01', None)"""
     if " - " in stem:
+        base: str
+        suffix: str
         base, suffix = stem.rsplit(" - ", 1)
-        lang = normalize_lang(suffix)
+        lang: str | None = normalize_lang(suffix)
         if lang:
             return base.strip(), lang
     return stem.strip(), None
@@ -108,7 +122,7 @@ def run_tool(cmd: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def run_json(cmd: list[str]) -> dict[str, Any]:
-    r = run_tool(cmd)
+    r: subprocess.CompletedProcess[str] = run_tool(cmd)
     if r.returncode not in (0, 1) or not r.stdout.strip():
         raise RuntimeError(r.stderr.strip() or r.stdout.strip() or "no output")
     data: dict[str, Any] = json.loads(r.stdout)
@@ -116,14 +130,27 @@ def run_json(cmd: list[str]) -> dict[str, Any]:
 
 
 class MediaFile:
-    def __init__(self, path: Path):
+    path: Path
+    base: str
+    suffix_lang: str | None
+    lang: str | None
+    track: int | None  # selected audio track ID (mkvmerge numbering)
+    warning: str | None
+    duration: float
+    width: int
+    height: int
+    fps: Fraction | None
+    video_ids: list[int]
+    audio: list[AudioTrack]
+
+    def __init__(self, path: Path) -> None:
         self.path = path
         self.base, self.suffix_lang = split_name(path.stem)
-        self.lang: str | None = None
-        self.track: int | None = None  # selected audio track ID (mkvmerge numbering)
-        self.warning: str | None = None
+        self.lang = None
+        self.track = None
+        self.warning = None
 
-        ff = run_json(
+        ff: dict[str, Any] = run_json(
             [
                 "ffprobe",
                 "-v",
@@ -137,24 +164,23 @@ class MediaFile:
             ]
         )
         self.duration = float(ff.get("format", {}).get("duration") or 0)
-        video = [
+        video: list[dict[str, Any]] = [
             s
             for s in ff.get("streams", [])
             if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
         ]
-        v = video[0] if video else {}
-        self.width: int = v.get("width", 0)
-        self.height: int = v.get("height", 0)
-        self.fps: Fraction | None
+        v: dict[str, Any] = video[0] if video else {}
+        self.width = v.get("width", 0)
+        self.height = v.get("height", 0)
         try:
             self.fps = Fraction(v.get("r_frame_rate", "0/1"))
         except (ValueError, ZeroDivisionError):
             self.fps = None
 
-        mkv = run_json(["mkvmerge", "-J", str(path)])
-        tracks = mkv.get("tracks", [])
-        self.video_ids: list[int] = [t["id"] for t in tracks if t["type"] == "video"]
-        self.audio: list[AudioTrack] = [
+        mkv: dict[str, Any] = run_json(["mkvmerge", "-J", str(path)])
+        tracks: list[dict[str, Any]] = mkv.get("tracks", [])
+        self.video_ids = [t["id"] for t in tracks if t["type"] == "video"]
+        self.audio = [
             {
                 "id": t["id"],
                 "codec": t.get("codec", "?"),
@@ -174,7 +200,7 @@ class MediaFile:
         if self.suffix_lang:
             self.lang = self.suffix_lang
         else:
-            tags = {a["lang"] for a in self.audio}
+            tags: set[str | None] = {a["lang"] for a in self.audio}
             if len(tags) == 1 and None not in tags:
                 self.lang = tags.pop()
             elif no_suffix_lang:
@@ -183,7 +209,8 @@ class MediaFile:
 
     def select_track(self) -> int | None:
         """Finds the audio track that belongs to the file's language."""
-        matching = [a for a in self.audio if a["lang"] == self.lang]
+        matching: list[AudioTrack] = [a for a in self.audio if a["lang"] == self.lang]
+        track: AudioTrack
         if matching:
             track = max(matching, key=lambda a: a["channels"])  # several: most channels
         elif len(self.audio) == 1:
@@ -203,14 +230,14 @@ def compare(main: MediaFile, other: MediaFile, tolerance: float) -> tuple[bool, 
     if not main.fps or not other.fps:
         return False, "frame rate not readable"
     if abs(float(main.fps) - float(other.fps)) > 0.01:
-        ratio = main.duration / other.duration if other.duration else 0
-        hint = (
+        ratio: float = main.duration / other.duration if other.duration else 0
+        hint: str = (
             " - probably PAL speedup, audio would have to be stretched"
             if abs(ratio - float(other.fps / main.fps)) < 0.003
             else ""
         )
         return False, f"frame rate {fps_text(other.fps)} instead of {fps_text(main.fps)}{hint}"
-    diff = other.duration - main.duration
+    diff: float = other.duration - main.duration
     if abs(diff) > tolerance:
         return False, (
             f"duration differs by {diff:+.1f} s ({diff / 60:+.1f} min) - probably a different cut"
@@ -221,14 +248,14 @@ def compare(main: MediaFile, other: MediaFile, tolerance: float) -> tuple[bool, 
 def merge(
     main: MediaFile, partners: list[MediaFile], target: Path, default_lang: str
 ) -> tuple[bool, str]:
-    files = [main, *partners]
-    langs = [f.lang for f in files]
-    has_default = default_lang in langs
-    part = target.with_name(target.name + ".part")
-    cmd = ["mkvmerge", "-o", str(part)]
+    files: list[MediaFile] = [main, *partners]
+    langs: list[str | None] = [f.lang for f in files]
+    has_default: bool = default_lang in langs
+    part: Path = target.with_name(target.name + ".part")
+    cmd: list[str] = ["mkvmerge", "-o", str(part)]
     for i, f in enumerate(files):
-        t = f.track
-        is_default = (f.lang == default_lang) if has_default else (i == 0)
+        t: int | None = f.track
+        is_default: bool = (f.lang == default_lang) if has_default else (i == 0)
         cmd += [
             "-a",
             str(t),
@@ -246,23 +273,23 @@ def merge(
             cmd += ["-D", "-S", "-B", "-M", "--no-chapters", "--no-global-tags"]
         cmd.append(str(f.path))
     # Track order: video, then default language first, then remaining audio tracks
-    order = [f"0:{v}" for v in main.video_ids]
+    order: list[str] = [f"0:{v}" for v in main.video_ids]
     order += [
         f"{i}:{f.track}"
         for i, f in sorted(enumerate(files), key=lambda x: x[1].lang != default_lang)
     ]
     cmd += ["--track-order", ",".join(order)]
 
-    r = run_tool(cmd)
+    r: subprocess.CompletedProcess[str] = run_tool(cmd)
     if r.returncode >= 2:
         part.unlink(missing_ok=True)
-        errors = [line for line in r.stdout.splitlines() if "Error" in line]
+        errors: list[str] = [line for line in r.stdout.splitlines() if "Error" in line]
         return False, (errors[-1] if errors else r.stdout.strip()[-300:])
 
     # Sanity check: duration and number of audio tracks of the result
-    result = run_json(["mkvmerge", "-J", str(part)])
-    n_audio = sum(1 for t in result["tracks"] if t["type"] == "audio")
-    duration = result.get("container", {}).get("properties", {}).get("duration", 0) / 1e9
+    result: dict[str, Any] = run_json(["mkvmerge", "-J", str(part)])
+    n_audio: int = sum(1 for t in result["tracks"] if t["type"] == "audio")
+    duration: float = result.get("container", {}).get("properties", {}).get("duration", 0) / 1e9
     if n_audio != len(files) or (duration and abs(duration - main.duration) > 2):
         part.unlink(missing_ok=True)
         return False, f"sanity check failed ({n_audio} audio tracks, {duration:.1f} s)"
@@ -271,9 +298,9 @@ def merge(
 
 
 def process_folder(  # noqa: PLR0912, PLR0915 - one linear pipeline per group
-    folder: Path, out_folder: Path, args: argparse.Namespace, report: Report
+    folder: Path, out_folder: Path, args: Args, report: Report
 ) -> None:
-    paths = sorted(
+    paths: list[Path] = sorted(
         p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS
     )
     groups: dict[str, list[Path]] = {}
@@ -283,10 +310,10 @@ def process_folder(  # noqa: PLR0912, PLR0915 - one linear pipeline per group
     for base, group_paths in sorted(groups.items()):
         if len(group_paths) < 2:
             continue
-        name = f"{folder.name}/{base}"
+        name: str = f"{folder.name}/{base}"
         print(f"\n▶ {name}")
         try:
-            group = [MediaFile(p) for p in group_paths]
+            group: list[MediaFile] = [MediaFile(p) for p in group_paths]
         except (RuntimeError, json.JSONDecodeError) as e:
             print(f"  ✗ analysis failed: {e}")
             report.append((name, "error", str(e)))
@@ -294,7 +321,7 @@ def process_folder(  # noqa: PLR0912, PLR0915 - one linear pipeline per group
 
         for f in group:
             f.detect_lang(args.no_suffix_lang)
-            tracks = (
+            tracks: str = (
                 ", ".join(
                     f"ID {a['id']}={a['lang'] or 'und'} {a['codec']} {a['channels']}ch"
                     for a in f.audio
@@ -307,7 +334,10 @@ def process_folder(  # noqa: PLR0912, PLR0915 - one linear pipeline per group
                 f"{fps_text(f.fps)} fps  {f.duration:.2f} s  audio: {tracks}"
             )
 
-        unknown = [f for f in group if not f.lang]
+        reason: str
+        ok: bool
+        info: str
+        unknown: list[MediaFile] = [f for f in group if not f.lang]
         if unknown:
             reason = (
                 f"language of '{unknown[0].path.name}' unknown "
@@ -316,14 +346,14 @@ def process_folder(  # noqa: PLR0912, PLR0915 - one linear pipeline per group
             print(f"  ✗ {reason}")
             report.append((name, "skipped", reason))
             continue
-        langs = [f.lang for f in group]
+        langs: list[str | None] = [f.lang for f in group]
         if len(set(langs)) != len(langs):
             reason = f"duplicate language ({', '.join(lang or '?' for lang in langs)})"
             print(f"  ✗ {reason}")
             report.append((name, "skipped", reason))
             continue
 
-        no_track = [f for f in group if f.select_track() is None]
+        no_track: list[MediaFile] = [f for f in group if f.select_track() is None]
         if no_track:
             reason = f"audio track in '{no_track[0].path.name}' is ambiguous"
             print(f"  ✗ {reason}")
@@ -333,7 +363,7 @@ def process_folder(  # noqa: PLR0912, PLR0915 - one linear pipeline per group
             if f.warning:
                 print(f"  ⚠ {f.path.name}: {f.warning}")
 
-        main = max(group, key=lambda f: (f.pixels, f.path.stat().st_size))
+        main: MediaFile = max(group, key=lambda f: (f.pixels, f.path.stat().st_size))
         print(f"  video from: {main.path.name} ({main.width}x{main.height}), audio ID {main.track}")
         accepted: list[tuple[MediaFile, str]] = []
         rejected: list[tuple[MediaFile, str]] = []
@@ -351,9 +381,9 @@ def process_folder(  # noqa: PLR0912, PLR0915 - one linear pipeline per group
             continue
         for f, reason in rejected:  # partly matching: still report the rest
             report.append((name, f"without {lang_name(f.lang)}", reason))
-        partners = [f for f, _ in accepted]
+        partners: list[MediaFile] = [f for f, _ in accepted]
 
-        target = out_folder / f"{base}.mkv"
+        target: Path = out_folder / f"{base}.mkv"
         if args.dry_run:
             print(f"  → would create: {target}")
             report.append(
@@ -374,8 +404,12 @@ def process_folder(  # noqa: PLR0912, PLR0915 - one linear pipeline per group
 class Tee:
     """Writes to the original stream and to the log file shared by stdout and stderr."""
 
+    stream: TextIO
+    log: TextIO
+
     def __init__(self, stream: TextIO, log: TextIO) -> None:
-        self.stream, self.log = stream, log
+        self.stream = stream
+        self.log = log
 
     def write(self, text: str) -> int:
         self.stream.write(text)
@@ -394,20 +428,21 @@ def timestamp() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def open_log(args: argparse.Namespace) -> tuple[TextIO, Path] | tuple[None, None]:
+def open_log(args: Args) -> tuple[TextIO, Path] | tuple[None, None]:
     """Returns the opened log file and its path, or (None, None) when not logging."""
     if args.log_file == "":
         return None, None
-    default = args.log_file is None
-    if default:
+    default: bool = args.log_file is None
+    path: Path
+    if args.log_file is not None:
+        path = Path(args.log_file).expanduser()
+    else:
         # The PID keeps runs started in the same second from sharing one log.
-        name = (
+        name: str = (
             f"merge_audio_tracks_{datetime.now():%Y-%m-%d_%H-%M-%S}_{os.getpid()}"
             f"{'_dry-run' if args.dry_run else ''}.log"
         )
         path = Path(__file__).resolve().parent / "logs" / name
-    else:
-        path = Path(args.log_file).expanduser()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         return path.open("a", encoding="utf-8", errors="replace", buffering=1), path
@@ -426,16 +461,16 @@ def open_log(args: argparse.Namespace) -> tuple[TextIO, Path] | tuple[None, None
 def prune_logs(log_dir: Path) -> None:
     """Keeps the newest LOG_KEEP real-run and LOG_KEEP dry-run default logs."""
     # Names start with the date, so name order is oldest first.
-    logs = sorted(log_dir.glob("merge_audio_tracks_*.log"))
+    logs: list[Path] = sorted(log_dir.glob("merge_audio_tracks_*.log"))
     for dry in (False, True):
-        kind = [p for p in logs if p.name.endswith("_dry-run.log") == dry]
+        kind: list[Path] = [p for p in logs if p.name.endswith("_dry-run.log") == dry]
         for p in kind[:-LOG_KEEP]:
             with contextlib.suppress(OSError):
                 p.unlink(missing_ok=True)
 
 
-def parse_args() -> argparse.Namespace:
-    ap = argparse.ArgumentParser(
+def parse_args() -> Args:
+    ap: argparse.ArgumentParser = argparse.ArgumentParser(
         description="Merges language versions stored in separate files into one MKV."
     )
     ap.add_argument("folder", help="folder containing the episodes/movies")
@@ -479,10 +514,10 @@ def parse_args() -> argparse.Namespace:
         const="",
         help="write no log file (the last of -L and --no-log wins)",
     )
-    return ap.parse_args()
+    return ap.parse_args(namespace=Args())
 
 
-def run(args: argparse.Namespace) -> None:
+def run(args: Args) -> None:
     for prog in ("ffprobe", "mkvmerge"):
         if not shutil.which(prog):
             sys.exit(
@@ -491,23 +526,23 @@ def run(args: argparse.Namespace) -> None:
                 "or sudo apt install ffmpeg mkvtoolnix)"
             )
     for opt in ("no_suffix_lang", "default_lang"):
-        value = getattr(args, opt)
+        value: str | None = getattr(args, opt)
         if value:
-            code = normalize_lang(value)
+            code: str | None = normalize_lang(value)
             if not code:
                 sys.exit(f"Unknown language '{value}' (known: {', '.join(LANGUAGES)})")
             setattr(args, opt, code)
 
-    source = Path(args.folder).expanduser().resolve()
+    source: Path = Path(args.folder).expanduser().resolve()
     if not source.is_dir():
         sys.exit(f"Folder not found: {source}")
-    out = (
+    out: Path = (
         Path(args.output).expanduser().resolve()
         if args.output
         else Path.home() / "emby_merged" / source.name
     )
 
-    folders = [source]
+    folders: list[Path] = [source]
     if args.recursive:
         folders += sorted(
             p for p in source.rglob("*") if p.is_dir() and out not in p.parents and p != out
@@ -530,11 +565,14 @@ def run(args: argparse.Namespace) -> None:
 
 def main() -> None:
     # Never crash on printing ✓/✗/▶ in a terminal with a non-UTF-8 locale.
-    stdout, stderr = sys.stdout, sys.stderr
+    stdout: TextIO = sys.stdout
+    stderr: TextIO = sys.stderr
     for stream in (stdout, stderr):
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(errors="replace")
-    args = parse_args()
+    args: Args = parse_args()
+    log: TextIO | None
+    log_path: Path | None
     log, log_path = open_log(args)
     if log and log_path:
         # Tee duck-types TextIO: write/flush, everything else delegated to the stream.
@@ -546,7 +584,7 @@ def main() -> None:
             prune_logs(log_path.parent)
 
     # Errors and aborts are caught here so they also end up in the log.
-    status = 1
+    status: int = 1
     try:
         run(args)
         status = 0
