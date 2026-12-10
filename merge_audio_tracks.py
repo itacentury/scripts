@@ -352,23 +352,29 @@ def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | Non
     fps: Fraction = main.fps or Fraction(25)
     frame: float = 1 / float(fps)
     offsets: list[float] = []
-    try:
-        for p in SYNC_POINTS:
-            t: float = p * main.duration
-            start: float = max(t - SYNC_SEARCH, 0)
+    errors: list[str] = []
+    for p in SYNC_POINTS:
+        t: float = p * main.duration
+        start: float = max(t - SYNC_SEARCH, 0)
+        try:
             clip: Frames = read_frames(main.path, t, SYNC_CLIP, fps)
             window: Frames = read_frames(
                 other.path, start, t - start + SYNC_CLIP + SYNC_SEARCH, fps
             )
-            k: int | None = match_clip(clip, window)
-            if k is not None:
-                offsets.append(start + k * frame - t)
-    except RuntimeError as e:
-        return False, None, f"frame check failed: {e}"
+        except RuntimeError as e:  # one bad spot is treated like an unusable scene
+            errors.append(str(e))
+            continue
+        k: int | None = match_clip(clip, window)
+        if k is not None:
+            offsets.append(start + k * frame - t)
+    if len(errors) == len(SYNC_POINTS):
+        return False, None, f"frame check failed: {errors[-1]}"
 
+    failed: str = f", {len(errors)} failed" if errors else ""
     points: str = f"{len(offsets)}/{len(SYNC_POINTS)} points"
     if len(offsets) < SYNC_MIN_POINTS:
-        return True, None, f"⚠ sync not verifiable ({points} usable)"
+        return True, None, f"⚠ sync not verifiable ({points} usable{failed})"
+    points += failed
     median: float = float(np.median(offsets))
     if max(abs(o - median) for o in offsets) > 1.5 * frame:
         return (
