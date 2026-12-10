@@ -385,7 +385,9 @@ def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | Non
                 "- probably a different cut"
             ),
         )
-    if abs(median) < 1.5 * frame:
+    # Disagreeing points mean a sub-frame offset at most; agreeing ones are corrected.
+    spread: float = max(offsets) - min(offsets)
+    if abs(median) < frame / 2 or (abs(median) < 1.5 * frame and spread > frame / 2):
         return True, 0.0, f"in sync ({points})"
     return True, median, f"offset {median:+.3f} s ({points}) → corrected"
 
