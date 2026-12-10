@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["numpy>=2.4.6"]
+# ///
 r"""
 merge_audio_tracks.py - merges language versions stored in separate files into one MKV.
 
@@ -10,7 +14,11 @@ Expected naming (language as a suffix after " - "):
 Steps for each episode/movie:
   1. Analysis with ffprobe (frame rate, duration, resolution) and mkvmerge -J (track IDs, languages)
   2. Check whether the versions match (same frame rate, duration difference < tolerance)
-  3. Video from the file with the highest resolution, audio tracks of the other files added
+  3. Frame check: small grayscale frames around several points in time are compared to measure
+     the video offset of each partner. A constant offset is corrected with mkvmerge --sync,
+     a varying one means a different cut. Scenes without enough distinct content (black,
+     static, differently cropped) are skipped; if too few remain, only a warning is printed.
+  4. Video from the file with the highest resolution, audio tracks of the other files added
 The original files are never modified.
 
 Examples:
@@ -38,8 +46,20 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, TextIO, TypeAlias, TypedDict, cast
 
+import numpy as np
+import numpy.typing as npt
+
 VIDEO_EXTENSIONS: set[str] = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts"}
 LOG_KEEP: int = 30  # newest default log files kept per kind, real or dry run (current included)
+
+# Frame check (see measure_offset)
+SYNC_POINTS: tuple[float, ...] = (0.15, 0.3, 0.5, 0.7, 0.85)  # fractions of the duration
+SYNC_CLIP: float = 3.0  # seconds of the main video compared per point
+SYNC_SEARCH: float = 3.0  # seconds searched before and after in the partner
+SYNC_MIN_CORR: float = 0.8  # the best match must correlate at least this well
+SYNC_MIN_MARGIN: float = 0.005  # and beat shifts > 2 frames away by this much (not static)
+SYNC_MIN_POINTS: int = 2  # usable points needed to trust the result
+FRAME_SIZE: tuple[int, int] = (32, 18)
 
 # mkvmerge decodes paths and encodes output with the locale's charset; in a non-UTF-8
 # locale (e.g. C/POSIX) it cannot open non-ASCII paths and truncates its JSON.
@@ -83,6 +103,7 @@ class Args(argparse.Namespace):
     no_suffix_lang: str | None
     default_lang: str
     tolerance: float
+    no_frame_check: bool
     dry_run: bool
     overwrite: bool
     log_file: str | None
@@ -142,6 +163,7 @@ class MediaFile:
     lang: str | None
     track: int | None  # selected audio track ID (mkvmerge numbering)
     warning: str | None
+    sync_ms: int  # mkvmerge --sync delay for the selected audio track
     duration: float
     width: int
     height: int
@@ -155,6 +177,7 @@ class MediaFile:
         self.lang = None
         self.track = None
         self.warning = None
+        self.sync_ms = 0
 
         ff: dict[str, Any] = run_json(
             [
@@ -252,6 +275,94 @@ def compare(main: MediaFile, other: MediaFile, tolerance: float) -> tuple[bool, 
     return True, f"duration difference {diff:+.2f} s"
 
 
+Frames: TypeAlias = npt.NDArray[np.float32]
+
+
+def read_frames(path: Path, start: float, length: float, fps: Fraction) -> Frames:
+    """Decodes tiny grayscale frames on the given fps grid, each z-normalized (black -> 0)."""
+    w, h = FRAME_SIZE
+    # -ss before -i seeks frame-accurately when decoding; V skips attached cover pictures.
+    cmd: list[str] = [
+        "ffmpeg", "-v", "error", "-nostdin",
+        "-ss", f"{start:.3f}", "-i", str(path), "-t", f"{length:.3f}",
+        "-map", "0:V:0", "-vf", f"fps={fps.numerator}/{fps.denominator},scale={w}:{h},format=gray",
+        "-f", "rawvideo", "-",
+    ]  # fmt: skip
+    r: subprocess.CompletedProcess[bytes] = subprocess.run(
+        cmd, check=False, capture_output=True, env=TOOL_ENV
+    )
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.decode(errors="replace").strip() or "ffmpeg failed")
+    raw: npt.NDArray[np.uint8] = np.frombuffer(r.stdout, dtype=np.uint8)
+    frames: Frames = raw[: raw.size - raw.size % (w * h)].reshape(-1, w * h).astype(np.float32)
+    frames -= frames.mean(axis=1, keepdims=True)
+    std: Frames = frames.std(axis=1, keepdims=True)
+    return np.divide(frames, std, out=np.zeros_like(frames), where=std > 1)
+
+
+def match_clip(clip: Frames, window: Frames) -> int | None:
+    """Index in window where clip fits best, None if the match is weak or not unique."""
+    n: int = len(clip)
+    if n == 0 or len(window) < n:
+        return None
+    # Mean Pearson correlation of the frame pairs for every shift
+    scores: list[float] = [
+        float(np.einsum("ij,ij->", clip, window[k : k + n])) / clip.size
+        for k in range(len(window) - n + 1)
+    ]
+    best: int = max(range(len(scores)), key=scores.__getitem__)
+    others: list[float] = scores[: max(best - 2, 0)] + scores[best + 3 :]
+    if scores[best] < SYNC_MIN_CORR:
+        return None
+    if others and scores[best] - max(others) < SYNC_MIN_MARGIN:
+        return None  # static scene: many shifts fit equally well
+    return best
+
+
+def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | None, str]:
+    """
+    Measures how much later (+) or earlier (-) other shows the same frames as main.
+    Returns (accepted, offset in seconds or None if not measurable, description).
+    """
+    fps: Fraction = main.fps or Fraction(25)
+    frame: float = 1 / float(fps)
+    offsets: list[float] = []
+    try:
+        for p in SYNC_POINTS:
+            t: float = p * main.duration
+            start: float = max(t - SYNC_SEARCH, 0)
+            clip: Frames = read_frames(main.path, t, SYNC_CLIP, fps)
+            window: Frames = read_frames(
+                other.path, start, t - start + SYNC_CLIP + SYNC_SEARCH, fps
+            )
+            k: int | None = match_clip(clip, window)
+            if k is not None:
+                offsets.append(start + k * frame - t)
+    except RuntimeError as e:
+        return False, None, f"frame check failed: {e}"
+
+    points: str = f"{len(offsets)}/{len(SYNC_POINTS)} points"
+    if len(offsets) < SYNC_MIN_POINTS:
+        return True, None, f"⚠ sync not verifiable ({points} usable)"
+    median: float = float(np.median(offsets))
+    if max(abs(o - median) for o in offsets) > 1.5 * frame:
+        return (
+            False,
+            None,
+            (
+                f"offset varies ({min(offsets):+.2f} s … {max(offsets):+.2f} s) "
+                "- probably a different cut"
+            ),
+        )
+    if abs(median) < 1.5 * frame:
+        return True, 0.0, f"in sync ({points})"
+    return True, median, f"offset {median:+.3f} s ({points}) → corrected"
+
+
+def track_label(f: MediaFile) -> str:
+    return lang_name(f.lang) + (f" {f.sync_ms:+d} ms" if f.sync_ms else "")
+
+
 def merge(
     main: MediaFile, partners: list[MediaFile], target: Path, default_lang: str, tolerance: float
 ) -> tuple[bool, str]:
@@ -278,6 +389,8 @@ def merge(
                 cmd += ["--default-track-flag", f"{v}:yes"]
         else:  # from partner files take audio only
             cmd += ["-D", "-S", "-B", "-M", "--no-chapters", "--no-global-tags"]
+            if f.sync_ms:
+                cmd += ["--sync", f"{t}:{f.sync_ms}"]
         cmd.append(str(f.path))
     # Track order: video, then default language first, then remaining audio tracks
     order: list[str] = [f"0:{v}" for v in main.video_ids]
@@ -303,13 +416,15 @@ def merge(
         duration: float = result.get("container", {}).get("properties", {}).get("duration", 0) / 1e9
         if not duration:
             return False, "sanity check failed (duration of the result unreadable)"
-        # The container lasts as long as its longest track, which may be a partner's audio.
-        if n_audio != len(files) or abs(duration - main.duration) > max(tolerance, 2):
+        # The container lasts as long as its longest track, which may be a (delayed) partner's
+        # audio.
+        allowed: float = max(tolerance, 2) + max(abs(f.sync_ms) for f in files) / 1000
+        if n_audio != len(files) or abs(duration - main.duration) > allowed:
             return False, f"sanity check failed ({n_audio} audio tracks, {duration:.1f} s)"
         part.rename(target)
     finally:
         part.unlink(missing_ok=True)
-    return True, " + ".join(lang_name(lang) for lang in langs)
+    return True, " + ".join(track_label(f) for f in files)
 
 
 def process_folder(folder: Path, out_folder: Path, args: Args, report: Report) -> None:
@@ -417,6 +532,13 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         if f is main:
             continue
         ok, reason = compare(main, f, args.tolerance)
+        if ok and not args.no_frame_check:
+            offset: float | None
+            ok, offset, sync_info = measure_offset(main, f)
+            reason = f"{reason}, {sync_info}" if ok else sync_info
+            if offset:
+                # Partner frames come `offset` later, so its audio must start that much earlier.
+                f.sync_ms = round(-offset * 1000)
         print(
             f"  {'✓' if ok else '✗'} {lang_name(f.lang)}: {reason}"
             + (f", audio ID {f.track}" if ok else "")
@@ -436,7 +558,7 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         return
     if args.dry_run:
         print(f"  → would {'overwrite' if exists else 'create'}: {target}")
-        report.append((name, "mergeable", " + ".join(lang_name(f.lang) for f in [main, *partners])))
+        report.append((name, "mergeable", " + ".join(track_label(f) for f in [main, *partners])))
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     print("  … merging", flush=True)
@@ -545,6 +667,11 @@ def parse_args() -> Args:
         metavar="SEC",
         help="allowed duration difference in seconds (default: 1.0)",
     )
+    ap.add_argument(
+        "--no-frame-check",
+        action="store_true",
+        help="skip comparing video frames to measure and correct the partners' offset",
+    )
     ap.add_argument("--dry-run", action="store_true", help="analyze only, write nothing")
     ap.add_argument("--overwrite", action="store_true", help="replace existing output files")
     ap.add_argument(
@@ -567,7 +694,7 @@ def parse_args() -> Args:
 
 
 def run(args: Args) -> None:
-    for prog in ("ffprobe", "mkvmerge"):
+    for prog in ("ffprobe", "ffmpeg", "mkvmerge"):
         if not shutil.which(prog):
             sys.exit(
                 f"'{prog}' not found - install ffmpeg and mkvtoolnix "
