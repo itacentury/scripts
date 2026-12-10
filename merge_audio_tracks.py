@@ -1,0 +1,932 @@
+#!/usr/bin/env -S uv run --script
+# SPDX-License-Identifier: GPL-3.0-or-later
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["numpy>=2.4.6"]
+# ///
+r"""
+merge_audio_tracks.py - merges language versions stored in separate files into one MKV.
+
+Expected naming (language as a suffix after " - "):
+    S01E01 - German.mkv           S01E01 - English.mkv
+    S01E01.mp4  (no suffix)       S01E01 - English.mkv     -> use --no-suffix-lang ger
+    Movie (2002) - German.mkv     Movie (2002) - English.mp4
+
+Steps for each episode/movie:
+  1. Analysis with ffprobe (frame rate, duration, resolution) and mkvmerge -J (track IDs, languages)
+  2. Check whether the versions match (same frame rate, duration difference < tolerance)
+  3. Frame check: small grayscale frames around several points in time are compared to measure
+     the video offset of each partner. A constant offset is corrected with mkvmerge --sync,
+     a varying one means a different cut. Scenes without enough distinct content (black,
+     static, differently cropped) are skipped; if too few remain, only a warning is printed.
+  4. Video from the file with the highest resolution, audio tracks of the other files added
+     (MP4/MOV audio that starts after its video keeps that delay)
+The original files are never modified.
+
+Examples:
+    ./merge_audio_tracks.py "/mnt/media/Series/Gravity Falls/Season 01" \
+        --no-suffix-lang ger --dry-run
+    ./merge_audio_tracks.py "/mnt/media/Series/Gravity Falls" -r --no-suffix-lang ger
+    ./merge_audio_tracks.py "/mnt/media/Movies/Harry Potter" -r -o ~/merged
+
+All output is also written to logs/merge_audio_tracks_<date>_<time>_<pid>[_dry-run].log next
+to this script (see -L / --no-log).
+"""
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import traceback
+from datetime import datetime
+from fractions import Fraction
+from pathlib import Path
+from typing import Any, TextIO, TypeAlias, TypedDict, cast
+
+import numpy as np
+import numpy.typing as npt
+
+VIDEO_EXTENSIONS: set[str] = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts"}
+LOG_KEEP: int = 30  # newest default log files kept per kind, real or dry run (current included)
+
+# Frame check (see measure_offset)
+SYNC_POINTS: tuple[float, ...] = (0.15, 0.3, 0.5, 0.7, 0.85)  # fractions of the duration
+SYNC_CLIP: float = 3.0  # seconds of the main video compared per point
+SYNC_SEARCH: float = 3.0  # seconds searched before and after in the partner
+SYNC_MIN_CORR: float = 0.8  # the best match must correlate at least this well
+SYNC_MIN_MARGIN: float = 0.005  # and beat shifts > 2 frames away by this much (not static)
+SYNC_MIN_POINTS: int = 2  # usable points needed to trust the result
+START_TOLERANCE: float = 0.05  # allowed error of a partner's audio start in the result (s),
+# or one audio frame if longer and the start was cut (negative --sync)
+FRAME_SIZE: tuple[int, int] = (32, 18)
+
+# mkvmerge decodes paths and encodes output with the locale's charset; in a non-UTF-8
+# locale (e.g. C/POSIX) it cannot open non-ASCII paths and truncates its JSON.
+TOOL_ENV: dict[str, str] = {**os.environ, "LC_ALL": "C.UTF-8"}
+
+# Canonical ISO 639-2 code -> spellings that appear as file suffixes or track tags.
+# 2-letter codes are accepted in tags, options and region-coded suffixes only (see split_name).
+LANGUAGES: dict[str, list[str]] = {
+    "ger": ["deutsch", "german", "ger", "deu", "de", "dt"],
+    "eng": ["english", "englisch", "eng", "en"],
+    "fre": ["französisch", "franzoesisch", "french", "francais", "français", "fre", "fra", "fr"],
+    "spa": ["spanisch", "spanish", "español", "espanol", "spa", "es"],
+    "ita": ["italienisch", "italian", "italiano", "ita", "it"],
+    "jpn": ["japanisch", "japanese", "jpn", "ja"],
+}
+TRACK_NAMES: dict[str, str] = {
+    "ger": "Deutsch",
+    "eng": "English",
+    "fre": "Français",
+    "spa": "Español",
+    "ita": "Italiano",
+    "jpn": "日本語",
+}
+ALIASES: dict[str, str] = {word: code for code, words in LANGUAGES.items() for word in words}
+
+# (group name, status, details) entries collected for the final summary
+Report: TypeAlias = list[tuple[str, str, str]]
+
+
+class AudioTrack(TypedDict):
+    id: int
+    codec: str
+    channels: int
+    lang: str | None
+
+
+class Args(argparse.Namespace):
+    folder: str
+    output: str | None
+    recursive: bool
+    no_suffix_lang: str | None
+    default_lang: str
+    tolerance: float
+    no_frame_check: bool
+    dry_run: bool
+    overwrite: bool
+    log_file: str | None
+
+
+def normalize_lang(text: str | None) -> str | None:
+    """'German', 'de-DE', 'deu' -> 'ger'; unknown/'und' -> None"""
+    if not text:
+        return None
+    return ALIASES.get(text.strip().lower().split("-")[0])
+
+
+def split_name(stem: str) -> tuple[str, str | None]:
+    """'S01E01 - English' -> ('S01E01', 'eng');  'S01E01' -> ('S01E01', None)"""
+    if " - " in stem:
+        base: str
+        suffix: str
+        base, suffix = stem.rsplit(" - ", 1)
+        # 2-letter suffixes are too often titles ('Stephen King - It', '... - Es').
+        # A hyphen is only accepted for a region code ('de-DE', 'en-US'): normalize_lang
+        # would read 'En-Garde' as 'en' and 'Deutsch-Englisch' as German only.
+        parts: list[str] = suffix.strip().split("-")
+        region_coded: bool = len(parts) == 2 and len(parts[1]) == 2 and parts[1].isalpha()
+        single: bool = len(parts) == 1 and len(parts[0]) > 2
+        lang: str | None = normalize_lang(suffix) if single or region_coded else None
+        if lang:
+            return base.strip(), lang
+    return stem.strip(), None
+
+
+def lang_name(code: str | None) -> str:
+    return TRACK_NAMES.get(code, code) if code else "?"
+
+
+def fps_text(fps: Fraction | None) -> str:
+    return f"{float(fps):.3f}".rstrip("0").rstrip(".") if fps else "?"
+
+
+def parse_rate(text: str | None) -> Fraction | None:
+    """'30000/1001' -> Fraction; '0/0', '0/1' or garbage -> None"""
+    try:
+        rate: Fraction = Fraction(text or "0")
+    except (ValueError, ZeroDivisionError):
+        return None
+    return rate or None
+
+
+def run_tool(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    # Callers interpret the exit code themselves (mkvmerge uses 1 for warnings).
+    return subprocess.run(
+        cmd, check=False, capture_output=True, env=TOOL_ENV, encoding="utf-8", errors="replace"
+    )
+
+
+def run_json(cmd: list[str]) -> dict[str, Any]:
+    r: subprocess.CompletedProcess[str] = run_tool(cmd)
+    if r.returncode not in (0, 1) or not r.stdout.strip():
+        raise RuntimeError(r.stderr.strip() or r.stdout.strip() or "no output")
+    try:
+        data: dict[str, Any] = json.loads(r.stdout)
+    except json.JSONDecodeError as e:  # e.g. ffprobe exits with 1 after printing "{"
+        raise RuntimeError(r.stderr.strip() or f"unreadable output: {e}") from e
+    return data
+
+
+class MediaFile:
+    path: Path
+    base: str
+    suffix_lang: str | None
+    lang: str | None
+    track: int | None  # selected audio track ID (mkvmerge numbering)
+    warnings: list[str]
+    sync_ms: int  # mkvmerge --sync delay for the selected audio track
+    start_delays: dict[int, float]  # audio track ID -> start after the video (MP4/MOV only)
+    delay_error: str | None  # why start_delays could not be read
+    seek_shift: float  # video start minus container start: -ss counts from the latter
+    duration: float
+    width: int
+    height: int
+    fps: Fraction | None  # used to sample frames
+    rates: list[Fraction]  # average and base frame rate, compared between versions
+    video_ids: list[int]
+    audio: list[AudioTrack]
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.base, self.suffix_lang = split_name(path.stem)
+        self.lang = None
+        self.track = None
+        self.warnings = []
+        self.delay_error = None
+        self.sync_ms = 0
+
+        ff: dict[str, Any] = run_json(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-of",
+                "json",
+                "-show_entries",
+                "format=duration,format_name,start_time:stream=index,codec_type,width,height,r_frame_rate,"
+                "avg_frame_rate,start_time:stream_disposition=attached_pic",
+                str(path),
+            ]
+        )
+        self.duration = float(ff.get("format", {}).get("duration") or 0)
+        video: list[dict[str, Any]] = [
+            s
+            for s in ff.get("streams", [])
+            if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
+        ]
+        v: dict[str, Any] = video[0] if video else {}
+        self.seek_shift = float(v.get("start_time") or 0) - float(
+            ff.get("format", {}).get("start_time") or 0
+        )
+        self.width = v.get("width", 0)
+        self.height = v.get("height", 0)
+        # r_frame_rate is the timebase-like base rate: for VFR or soft-telecined video it can
+        # be a multiple of the real rate. The average is closer to what is shown.
+        avg: Fraction | None = parse_rate(v.get("avg_frame_rate"))
+        base: Fraction | None = parse_rate(v.get("r_frame_rate"))
+        self.fps = avg or base
+        self.rates = [r for r in (avg, base) if r]
+
+        mkv: dict[str, Any] = run_json(["mkvmerge", "-J", str(path)])
+        tracks: list[dict[str, Any]] = mkv.get("tracks", [])
+        self.video_ids = [t["id"] for t in tracks if t["type"] == "video"]
+        self.audio = [
+            {
+                "id": t["id"],
+                "codec": t.get("codec", "?"),
+                "channels": t.get("properties", {}).get("audio_channels", 0),
+                "lang": normalize_lang(t.get("properties", {}).get("language_ietf"))
+                or normalize_lang(t.get("properties", {}).get("language")),
+            }
+            for t in tracks
+            if t["type"] == "audio"
+        ]
+
+        # mkvmerge moves MP4/MOV audio to 0 when the video is dropped (-D), losing its delay.
+        # ffprobe's format name is used: mkvmerge's container type string differs by version.
+        self.start_delays = {}
+        if "mov" in str(ff.get("format", {}).get("format_name", "")).split(","):
+            v_start: float = float(v.get("start_time") or 0)
+            ff_audio: list[dict[str, Any]] = [
+                s for s in ff.get("streams", []) if s.get("codec_type") == "audio"
+            ]
+            delays: list[float] = [float(s.get("start_time") or 0) - v_start for s in ff_audio]
+            if len(ff_audio) == len(self.audio):
+                for a, d in zip(self.audio, delays, strict=True):
+                    self.start_delays[a["id"]] = d
+            elif any(abs(d) >= 0.001 for d in delays):  # without a delay nothing is lost
+                self.delay_error = (
+                    f"audio start delay not readable (ffprobe lists {len(ff_audio)}, mkvmerge "
+                    f"{len(self.audio)} audio tracks) - a delayed track stays out of sync"
+                )
+
+    @property
+    def pixels(self) -> int:
+        return self.width * self.height
+
+    def detect_lang(self, no_suffix_lang: str | None) -> str | None:
+        # An explicit --no-suffix-lang beats the tags: it is passed because tags are wrong.
+        if self.suffix_lang:
+            self.lang = self.suffix_lang
+        elif no_suffix_lang:
+            self.lang = no_suffix_lang
+        else:
+            tags: set[str | None] = {a["lang"] for a in self.audio}
+            if len(tags) == 1 and None not in tags:
+                self.lang = tags.pop()
+        return self.lang
+
+    def select_track(self) -> int | None:
+        """Finds the audio track that belongs to the file's language."""
+        matching: list[AudioTrack] = [a for a in self.audio if a["lang"] == self.lang]
+        track: AudioTrack
+        if matching:
+            track = max(matching, key=lambda a: a["channels"])  # several: most channels
+        elif len(self.audio) == 1:
+            track = self.audio[0]
+            if track["lang"] and track["lang"] != self.lang:
+                self.warnings.append(
+                    f"audio track is tagged '{track['lang']}', file name says "
+                    f"'{self.lang}' - using it anyway (only audio track)"
+                )
+        else:
+            return None
+        self.track = track["id"]
+        return self.track
+
+
+def compare(main: MediaFile, other: MediaFile, tolerance: float) -> tuple[bool, str]:
+    if not main.fps or not other.fps:
+        return False, "frame rate not readable"
+    if not any(abs(float(a) - float(b)) <= 0.01 for a in main.rates for b in other.rates):
+        ratio: float = main.duration / other.duration if other.duration else 0
+        hint: str = (
+            " - probably PAL speedup, audio would have to be stretched"
+            if abs(ratio - float(other.fps / main.fps)) < 0.003
+            else ""
+        )
+        return False, f"frame rate {fps_text(other.fps)} instead of {fps_text(main.fps)}{hint}"
+    diff: float = other.duration - main.duration
+    if abs(diff) > tolerance:
+        return False, (
+            f"duration differs by {diff:+.1f} s ({diff / 60:+.1f} min) - probably a different cut"
+        )
+    return True, f"duration difference {diff:+.2f} s"
+
+
+Frames: TypeAlias = npt.NDArray[np.float32]
+
+
+def read_frames(f: MediaFile, start: float, length: float, fps: Fraction) -> Frames:
+    """
+    Decodes tiny grayscale frames on the given fps grid, each z-normalized (black -> 0).
+    start counts from the video stream's start.
+    """
+    w, h = FRAME_SIZE
+    # -ss before -i seeks frame-accurately when decoding, counted from the container's start
+    # (the earliest stream, e.g. AAC audio with priming); V skips attached cover pictures.
+    cmd: list[str] = [
+        "ffmpeg", "-v", "error", "-nostdin",
+        "-ss", f"{start + f.seek_shift:.3f}", "-i", str(f.path), "-t", f"{length:.3f}",
+        "-map", "0:V:0", "-vf", f"fps={fps.numerator}/{fps.denominator},scale={w}:{h},format=gray",
+        "-f", "rawvideo", "-",
+    ]  # fmt: skip
+    r: subprocess.CompletedProcess[bytes] = subprocess.run(
+        cmd, check=False, capture_output=True, env=TOOL_ENV
+    )
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.decode(errors="replace").strip() or "ffmpeg failed")
+    raw: npt.NDArray[np.uint8] = np.frombuffer(r.stdout, dtype=np.uint8)
+    frames: Frames = raw[: raw.size - raw.size % (w * h)].reshape(-1, w * h).astype(np.float32)
+    frames -= frames.mean(axis=1, keepdims=True)
+    std: Frames = frames.std(axis=1, keepdims=True)
+    return np.divide(frames, std, out=np.zeros_like(frames), where=std > 1)
+
+
+def match_clip(clip: Frames, window: Frames) -> int | None:
+    """Index in window where clip fits best, None if the match is weak or not unique."""
+    n: int = len(clip)
+    if n == 0 or len(window) < n:
+        return None
+    # Mean Pearson correlation of the frame pairs for every shift
+    scores: list[float] = [
+        float(np.einsum("ij,ij->", clip, window[k : k + n])) / clip.size
+        for k in range(len(window) - n + 1)
+    ]
+    best: int = max(range(len(scores)), key=scores.__getitem__)
+    others: list[float] = scores[: max(best - 2, 0)] + scores[best + 3 :]
+    if scores[best] < SYNC_MIN_CORR:
+        return None
+    if others and scores[best] - max(others) < SYNC_MIN_MARGIN:
+        return None  # static scene: many shifts fit equally well
+    return best
+
+
+def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | None, str]:
+    """
+    Measures how much later (+) or earlier (-) other shows the same frames as main.
+    Returns (accepted, offset in seconds or None if not measurable, description).
+    """
+    fps: Fraction = main.fps or Fraction(25)
+    frame: float = 1 / float(fps)
+    n_search: int = round(SYNC_SEARCH * fps)
+    offsets: list[float] = []
+    errors: list[str] = []
+    for p in SYNC_POINTS:
+        # Both reads start on main's frame grid, counted from each file's video start, a quarter
+        # frame before a frame: the decoded frames then do not depend on how the seek and the
+        # fps filter treat frames near the start, nor on ms-rounded timestamps, and the window
+        # has the same phase as the clip.
+        i: int = max(round(p * main.duration * fps), 1)
+        t: float = (i - 0.25) * frame
+        # Near the file start, start is a quarter frame below 0. ffmpeg accepts that, and
+        # clamping it to 0 would move the window off main's frame grid.
+        start: float = t - min(n_search, i) * frame
+        try:
+            clip: Frames = read_frames(main, t, SYNC_CLIP, fps)
+            window: Frames = read_frames(other, start, t - start + SYNC_CLIP + SYNC_SEARCH, fps)
+        except RuntimeError as e:  # one bad spot is treated like an unusable scene
+            errors.append(str(e))
+            continue
+        k: int | None = match_clip(clip, window)
+        if k is not None:
+            offsets.append(start + k * frame - t)
+    if len(errors) == len(SYNC_POINTS):
+        return False, None, f"frame check failed: {errors[-1]}"
+
+    failed: str = f", {len(errors)} failed" if errors else ""
+    points: str = f"{len(offsets)}/{len(SYNC_POINTS)} points"
+    if len(offsets) < SYNC_MIN_POINTS:
+        return True, None, f"⚠ sync not verifiable ({points} usable{failed})"
+    points += failed
+    median: float = float(np.median(offsets))
+    if max(abs(o - median) for o in offsets) > 1.5 * frame:
+        return (
+            False,
+            None,
+            (
+                f"offset varies ({min(offsets):+.2f} s … {max(offsets):+.2f} s) "
+                "- probably a different cut"
+            ),
+        )
+    # Disagreeing points mean a sub-frame offset at most; agreeing ones are corrected.
+    spread: float = max(offsets) - min(offsets)
+    if abs(median) < frame / 2 or (abs(median) < 1.5 * frame and spread > frame / 2):
+        return True, 0.0, f"in sync ({points})"
+    return True, median, f"offset {median:+.3f} s ({points}) → corrected"
+
+
+def track_label(f: MediaFile) -> str:
+    return lang_name(f.lang) + (f" {f.sync_ms:+d} ms" if f.sync_ms else "")
+
+
+def first_packet_duration(path: Path, audio_index: int) -> float:
+    packets: list[dict[str, Any]] = run_json(
+        ["ffprobe", "-v", "error", "-of", "json", "-select_streams", f"a:{audio_index}",
+         "-read_intervals", "%+#1", "-show_entries", "packet=duration_time", str(path)]
+    ).get("packets", [])  # fmt: skip
+    return float(packets[0].get("duration_time") or 0) if packets else 0.0
+
+
+def check_starts(part: Path, ordered: list[tuple[int, MediaFile]]) -> str | None:
+    """
+    MP4/MOV partners: their start delay must end up in the result exactly once, whatever
+    mkvmerge does with it when the video is dropped. Returns what is wrong, if anything.
+    The result must have one audio track per file in ordered.
+    """
+    streams: list[dict[str, Any]] = run_json(
+        ["ffprobe", "-v", "error", "-of", "json", "-show_entries",
+         "stream=codec_type,start_time", str(part)]
+    ).get("streams", [])  # fmt: skip
+    v_start: float = next(
+        (float(s.get("start_time") or 0) for s in streams if s.get("codec_type") == "video"),
+        0.0,
+    )
+    starts: list[float] = [
+        float(s.get("start_time") or 0) - v_start for s in streams if s.get("codec_type") == "audio"
+    ]
+    # A negative --sync drops whole packets, so the first one left may start up to one
+    # codec frame late: ~25 ms for AAC or AC-3, but ~90 ms for FLAC or ALAC. The frame length
+    # is read from the partner file: mkvmerge laces FLAC and ALAC, and ffprobe then reports no
+    # packet durations in the result.
+    for (i, f), start in zip(ordered, starts, strict=True):
+        expected: float = max(f.sync_ms, 0) / 1000
+        if i == 0 or not f.start_delays or abs(start - expected) <= START_TOLERANCE:
+            continue
+        # ffprobe lists the audio tracks in mkvmerge's order, as start_delays relies on too
+        index: int = next(n for n, a in enumerate(f.audio) if a["id"] == f.track)
+        if f.sync_ms >= 0 or not 0 <= start - expected <= first_packet_duration(f.path, index):
+            return f"{lang_name(f.lang)} starts at {start:.3f} s, expected {expected:.3f} s"
+    return None
+
+
+def merge(
+    main: MediaFile, partners: list[MediaFile], target: Path, default_lang: str, tolerance: float
+) -> tuple[bool, str]:
+    files: list[MediaFile] = [main, *partners]
+    langs: list[str | None] = [f.lang for f in files]
+    has_default: bool = default_lang in langs
+    part: Path = target.with_name(target.name + ".part")
+    cmd: list[str] = ["mkvmerge", "-o", str(part)]
+    for i, f in enumerate(files):
+        t: int | None = f.track
+        is_default: bool = (f.lang == default_lang) if has_default else (i == 0)
+        cmd += [
+            "-a",
+            str(t),
+            "--language",
+            f"{t}:{f.lang}",
+            "--track-name",
+            f"{t}:{lang_name(f.lang)}",
+            "--default-track-flag",
+            f"{t}:{'yes' if is_default else 'no'}",
+        ]
+        if i == 0:
+            for v in f.video_ids:
+                cmd += ["--default-track-flag", f"{v}:yes"]
+        else:  # from partner files take audio only
+            cmd += ["-D", "-S", "-B", "-M", "--no-chapters", "--no-global-tags"]
+            if f.sync_ms:
+                cmd += ["--sync", f"{t}:{f.sync_ms}"]
+        cmd.append(str(f.path))
+    # Track order: video, then default language first, then remaining audio tracks
+    order: list[str] = [f"0:{v}" for v in main.video_ids]
+    ordered: list[tuple[int, MediaFile]] = sorted(
+        enumerate(files), key=lambda x: x[1].lang != default_lang
+    )
+    order += [f"{i}:{f.track}" for i, f in ordered]
+    cmd += ["--track-order", ",".join(order)]
+
+    # The finally also removes the .part file on exceptions and Ctrl+C; subprocess.run
+    # kills mkvmerge before re-raising.
+    try:
+        r: subprocess.CompletedProcess[str] = run_tool(cmd)
+        if r.returncode < 0:
+            return False, f"mkvmerge killed by signal {-r.returncode}"
+        if r.returncode not in (0, 1):
+            errors: list[str] = [line for line in r.stdout.splitlines() if "Error" in line]
+            return False, (errors[-1] if errors else r.stdout.strip()[-300:])
+
+        # Sanity check: duration and number of audio tracks of the result
+        result: dict[str, Any] = run_json(["mkvmerge", "-J", str(part)])
+        n_audio: int = sum(1 for t in result["tracks"] if t["type"] == "audio")
+        duration: float = result.get("container", {}).get("properties", {}).get("duration", 0) / 1e9
+        if not duration:
+            return False, "sanity check failed (duration of the result unreadable)"
+        # The container lasts as long as its longest track, which may be a (delayed) partner's
+        # audio.
+        allowed: float = max(tolerance, 2) + max(abs(f.sync_ms) for f in files) / 1000
+        if n_audio != len(files) or abs(duration - main.duration) > allowed:
+            return False, f"sanity check failed ({n_audio} audio tracks, {duration:.1f} s)"
+        error: str | None = check_starts(part, ordered)
+        if error:
+            return False, f"sanity check failed ({error})"
+        part.rename(target)
+    finally:
+        part.unlink(missing_ok=True)
+    return True, " + ".join(track_label(f) for f in files)
+
+
+def process_folder(folder: Path, out_folder: Path, args: Args, report: Report) -> None:
+    try:
+        paths: list[Path] = sorted(
+            p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS
+        )
+    except OSError as e:
+        print(f"\n✗ {folder}: cannot read folder: {e}")
+        report.append((folder.name, "error", str(e)))
+        return
+    groups: dict[str, list[Path]] = {}
+    for p in paths:
+        groups.setdefault(split_name(p.stem)[0], []).append(p)
+
+    for base, group_paths in sorted(groups.items()):
+        name: str = f"{folder.name}/{base}"
+        if len(group_paths) < 2:
+            # A language suffix hints at a missing or misnamed partner; other names
+            # ('Show - S01E01 - Title') are single versions.
+            stem: str = group_paths[0].stem
+            suffix: str = stem.rsplit(" - ", 1)[1].strip() if " - " in stem else ""
+            hint: str
+            if split_name(stem)[1]:
+                hint = "no other language version found"
+            elif len(suffix) == 2 and suffix.lower() in ALIASES:
+                hint = "2-letter suffixes are not read as languages"
+            else:
+                continue
+            print(f"\n- {folder.name}/{group_paths[0].name}: no partner file ({hint})")
+            report.append((name, "no partner", hint))
+            continue
+        print(f"\n▶ {name}")
+        # One broken file or failing tool must not end a run over a whole library.
+        try:
+            process_group(name, group_paths, out_folder / f"{base}.mkv", args, report)
+        except (OSError, RuntimeError, ValueError, KeyError) as e:
+            print(f"  ✗ error: {e}")
+            report.append((name, "error", str(e)))
+
+
+def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per group
+    name: str, group_paths: list[Path], target: Path, args: Args, report: Report
+) -> None:
+    try:
+        group: list[MediaFile] = [MediaFile(p) for p in group_paths]
+    except RuntimeError as e:
+        print(f"  ✗ analysis failed: {e}")
+        report.append((name, "error", str(e)))
+        return
+
+    for f in group:
+        f.detect_lang(args.no_suffix_lang)
+        tracks: str = (
+            ", ".join(
+                f"ID {a['id']}={a['lang'] or 'und'} {a['codec']} {a['channels']}ch" for a in f.audio
+            )
+            or "none"
+        )
+        print(
+            f"  {f.path.name}\n"
+            f"     language: {f.lang or '?':4}  {f.width}x{f.height}  "
+            f"{fps_text(f.fps)} fps  {f.duration:.2f} s  audio: {tracks}"
+        )
+
+    reason: str
+    ok: bool
+    info: str
+    no_audio: list[MediaFile] = [f for f in group if not f.audio]
+    if no_audio:
+        reason = f"no audio track in '{no_audio[0].path.name}'"
+        print(f"  ✗ {reason}")
+        report.append((name, "skipped", reason))
+        return
+    unknown: list[MediaFile] = [f for f in group if not f.lang]
+    if unknown:
+        reason = (
+            f"language of '{unknown[0].path.name}' unknown (add a suffix or pass --no-suffix-lang)"
+        )
+        print(f"  ✗ {reason}")
+        report.append((name, "skipped", reason))
+        return
+    langs: list[str | None] = [f.lang for f in group]
+    if len(set(langs)) != len(langs):
+        reason = f"duplicate language ({', '.join(lang or '?' for lang in langs)})"
+        print(f"  ✗ {reason}")
+        report.append((name, "skipped", reason))
+        return
+
+    no_track: list[MediaFile] = [f for f in group if f.select_track() is None]
+    if no_track:
+        reason = f"audio track in '{no_track[0].path.name}' is ambiguous"
+        print(f"  ✗ {reason}")
+        report.append((name, "skipped", reason))
+        return
+    for f in group:
+        for w in f.warnings:
+            print(f"  ⚠ {f.path.name}: {w}")
+
+    main: MediaFile = max(group, key=lambda f: (f.pixels, f.path.stat().st_size))
+    print(f"  video from: {main.path.name} ({main.width}x{main.height}), audio ID {main.track}")
+    exists: bool = target.exists()
+    if exists and not args.overwrite:
+        print(f"  - {target.name} already exists (use --overwrite to replace)")
+        report.append((name, "exists", str(target)))
+        return
+    accepted: list[tuple[MediaFile, str]] = []
+    rejected: list[tuple[MediaFile, str]] = []
+    unverified: dict[MediaFile, str] = {}
+    for f in group:
+        if f is main:
+            continue
+        ok, reason = compare(main, f, args.tolerance)
+        offset: float | None = None
+        if ok and not args.no_frame_check:
+            ok, offset, sync_info = measure_offset(main, f)
+            reason = f"{reason}, {sync_info}" if ok else sync_info
+            if ok and offset is None:
+                unverified[f] = sync_info.removeprefix("⚠ ")
+        # Partner frames come `offset` later, so its audio must start that much earlier.
+        f.sync_ms = round((f.start_delays.get(cast(int, f.track), 0) - (offset or 0)) * 1000)
+        print(
+            f"  {'✓' if ok else '✗'} {lang_name(f.lang)}: {reason}"
+            + (f", audio ID {f.track}" if ok else "")
+        )
+        if ok and f.delay_error:  # the main file keeps its video, so only partners lose it
+            f.warnings.append(f.delay_error)
+            print(f"  ⚠ {f.path.name}: {f.delay_error}")
+        (accepted if ok else rejected).append((f, reason))
+    if not accepted:
+        report.append((name, "skipped", "; ".join(r for _, r in rejected)))
+        return
+    for f, reason in rejected:  # partly matching: still report the rest
+        report.append((name, f"without {lang_name(f.lang)}", reason))
+    partners: list[MediaFile] = [f for f, _ in accepted]
+    # Shown in the summary too, so they do not scroll past on a library run
+    warnings: list[str] = [
+        w
+        for f in [main, *partners]
+        for w in (
+            *(f"{f.path.name}: {w}" for w in f.warnings),
+            f"{lang_name(f.lang)}: {unverified[f]}" if f in unverified else "",
+        )
+        if w
+    ]
+    suffix: str = " ⚠" if warnings else ""
+    details: str = "; ".join([" + ".join(track_label(f) for f in [main, *partners]), *warnings])
+
+    if args.dry_run:
+        print(f"  → would {'overwrite' if exists else 'create'}: {target}")
+        report.append((name, "mergeable" + suffix, details))
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    print("  … merging", flush=True)
+    ok, info = merge(main, partners, target, args.default_lang, args.tolerance)
+    print(f"  {'✓ done: ' + str(target) if ok else '✗ ' + info}")
+    report.append((name, "merged" + suffix, details) if ok else (name, "error", info))
+
+
+class Tee:
+    """Writes to the original stream and to the log file shared by stdout and stderr."""
+
+    stream: TextIO
+    log: TextIO
+
+    def __init__(self, stream: TextIO, log: TextIO) -> None:
+        self.stream = stream
+        self.log = log
+
+    def write(self, text: str) -> int:
+        self.stream.write(text)
+        self.log.write(text)
+        return len(text)
+
+    def flush(self) -> None:
+        self.stream.flush()
+        self.log.flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.stream, name)
+
+
+def timestamp() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def open_log(args: Args) -> tuple[TextIO, Path] | tuple[None, None]:
+    """Returns the opened log file and its path, or (None, None) when not logging."""
+    if args.log_file == "":
+        return None, None
+    default: bool = args.log_file is None
+    path: Path
+    if args.log_file is not None:
+        path = Path(args.log_file).expanduser()
+    else:
+        # The PID keeps runs started in the same second from sharing one log.
+        name: str = (
+            f"merge_audio_tracks_{datetime.now():%Y-%m-%d_%H-%M-%S}_{os.getpid()}"
+            f"{'_dry-run' if args.dry_run else ''}.log"
+        )
+        path = Path(__file__).resolve().parent / "logs" / name
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path.open("a", encoding="utf-8", errors="replace", buffering=1), path
+    except OSError as e:
+        if not default:
+            sys.exit(f"Error: cannot write log file '{path}': {e}")
+        # The default location may be read-only (system install, other user); not fatal.
+        print(
+            f"Warning: cannot write log file '{path}'; continuing without a log "
+            "(use -L PATH or --no-log).",
+            file=sys.stderr,
+        )
+        return None, None
+
+
+def prune_logs(log_dir: Path) -> None:
+    """Keeps the newest LOG_KEEP real-run and LOG_KEEP dry-run default logs."""
+    # Names start with the date, so name order is oldest first.
+    logs: list[Path] = sorted(log_dir.glob("merge_audio_tracks_*.log"))
+    for dry in (False, True):
+        kind: list[Path] = [p for p in logs if p.name.endswith("_dry-run.log") == dry]
+        for p in kind[:-LOG_KEEP]:
+            with contextlib.suppress(OSError):
+                p.unlink(missing_ok=True)
+
+
+def parse_args() -> Args:
+    ap: argparse.ArgumentParser = argparse.ArgumentParser(
+        description="Merges language versions stored in separate files into one MKV."
+    )
+    ap.add_argument("folder", help="folder containing the episodes/movies")
+    ap.add_argument(
+        "-o",
+        "--output",
+        help="output folder (default: ~/emby_merged/<parent name>/<folder name>, "
+        "with -r on a folder with video subfolders ~/emby_merged/<folder name>)",
+    )
+    ap.add_argument(
+        "-r", "--recursive", action="store_true", help="include subfolders (e.g. all seasons)"
+    )
+    ap.add_argument(
+        "--no-suffix-lang",
+        metavar="LANG",
+        help="language of files without a language suffix, e.g. ger",
+    )
+    ap.add_argument(
+        "--default-lang",
+        default="ger",
+        metavar="LANG",
+        help="audio track marked as default (default: ger)",
+    )
+    ap.add_argument(
+        "--tolerance",
+        type=float,
+        default=1.0,
+        metavar="SEC",
+        help="allowed duration difference in seconds (default: 1.0)",
+    )
+    ap.add_argument(
+        "--no-frame-check",
+        action="store_true",
+        help="skip comparing video frames to measure and correct the partners' offset",
+    )
+    ap.add_argument("--dry-run", action="store_true", help="analyze only, write nothing")
+    ap.add_argument("--overwrite", action="store_true", help="replace existing output files")
+    ap.add_argument(
+        "-L",
+        "--log-file",
+        metavar="PATH",
+        help="also write all output to PATH (appended); default: logs/"
+        "merge_audio_tracks_<date>_<time>_<pid>[_dry-run].log next to this "
+        f"script (newest {LOG_KEEP} real-run and {LOG_KEEP} dry-run logs kept, "
+        "pruned by real runs only; not writable = warning, no log)",
+    )
+    ap.add_argument(
+        "--no-log",
+        dest="log_file",
+        action="store_const",
+        const="",
+        help="write no log file (the last of -L and --no-log wins)",
+    )
+    return ap.parse_args(namespace=Args())
+
+
+def run(args: Args) -> None:
+    for prog in ("ffprobe", "ffmpeg", "mkvmerge"):
+        if not shutil.which(prog):
+            sys.exit(
+                f"'{prog}' not found - install ffmpeg and mkvtoolnix "
+                "(e.g. sudo dnf install ffmpeg-free mkvtoolnix, "
+                "or sudo apt install ffmpeg mkvtoolnix)"
+            )
+    for opt in ("no_suffix_lang", "default_lang"):
+        value: str | None = getattr(args, opt)
+        if value:
+            code: str | None = normalize_lang(value)
+            if not code:
+                sys.exit(f"Unknown language '{value}' (known: {', '.join(LANGUAGES)})")
+            setattr(args, opt, code)
+
+    source: Path = Path(args.folder).expanduser().resolve()
+    if not source.is_dir():
+        sys.exit(f"Folder not found: {source}")
+    # The parent keeps e.g. two shows' "Season 01" folders apart. When -r descends into
+    # subfolders with videos (a show folder), they do that, so a season ends up at
+    # <show>/<season> either way. Only needed for the default, so -o skips the scan.
+    has_video_subfolders: bool = (
+        not args.output
+        and args.recursive
+        and any(p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS for p in source.glob("*/**/*"))
+    )
+    default_out: Path = Path.home() / "emby_merged"
+    if not has_video_subfolders:
+        default_out /= source.parent.name
+    out: Path = (
+        Path(args.output).expanduser() if args.output else default_out / source.name
+    ).resolve()
+    # Output names (<base>.mkv) can equal unsuffixed inputs; --overwrite would replace them.
+    # samefile also catches other spellings (case-insensitive mounts, bind mounts).
+    try:
+        same: bool = out == source or (out.exists() and out.samefile(source))
+    except OSError as e:
+        sys.exit(f"Output folder {out}: {e}")
+    if same:
+        sys.exit(f"Output folder must differ from the source folder: {out}")
+
+    folders: list[Path] = [source]
+    if args.recursive:
+        folders += sorted(
+            p for p in source.rglob("*") if p.is_dir() and out not in p.parents and p != out
+        )
+    report: Report = []
+    try:
+        for folder in folders:
+            process_folder(folder, out / folder.relative_to(source), args, report)
+    finally:  # also on Ctrl+C, so finished groups are not lost
+        print_summary(report, out)
+
+
+def print_summary(report: Report, out: Path) -> None:
+    print("\n" + "=" * 70 + "\nSummary")
+    if not report:
+        print("  No file groups with multiple language versions found.")
+    width: int = max((len(s) for _, s, _ in report), default=0)
+    for name, status, info in report:
+        print(f"  {status:{width}} {name}  ({info})")
+    if any(s.startswith("merged") for _, s, _ in report):
+        print(
+            f"\nResults are in: {out}\n"
+            "Spot-check a few files first, then replace the old ones and rescan Emby."
+        )
+
+
+def main() -> None:
+    # Never crash on printing ✓/✗/▶ in a terminal with a non-UTF-8 locale.
+    stdout: TextIO = sys.stdout
+    stderr: TextIO = sys.stderr
+    for stream in (stdout, stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="replace")
+    args: Args = parse_args()
+    log: TextIO | None
+    log_path: Path | None
+    log, log_path = open_log(args)
+    if log and log_path:
+        # Tee duck-types TextIO: write/flush, everything else delegated to the stream.
+        sys.stdout = cast(TextIO, Tee(stdout, log))
+        sys.stderr = cast(TextIO, Tee(stderr, log))
+        print(f"=== {timestamp()} start: {shlex.join(sys.argv)}")
+        print(f"Log file: {log_path}")
+        if args.log_file is None and not args.dry_run:
+            prune_logs(log_path.parent)
+
+    # Errors and aborts are caught here so they also end up in the log.
+    status: int = 1
+    try:
+        run(args)
+        status = 0
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            print(e.code, file=sys.stderr)
+        else:
+            status = e.code or 0
+    except KeyboardInterrupt:
+        print("\nAborted.", file=sys.stderr)
+        status = 130
+    except Exception:
+        traceback.print_exc()
+
+    if log:
+        print(f"=== {timestamp()} end: exit status {status}")
+        sys.stdout, sys.stderr = stdout, stderr
+        log.close()
+    sys.exit(status)
+
+
+if __name__ == "__main__":
+    main()
