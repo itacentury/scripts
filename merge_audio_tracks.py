@@ -476,7 +476,9 @@ def parse_args() -> Args:
         description="Merges language versions stored in separate files into one MKV."
     )
     ap.add_argument("folder", help="folder containing the episodes/movies")
-    ap.add_argument("-o", "--output", help="output folder (default: ~/emby_merged/<folder name>)")
+    ap.add_argument(
+        "-o", "--output", help="output folder (default: ~/emby_merged/<parent name>/<folder name>)"
+    )
     ap.add_argument(
         "-r", "--recursive", action="store_true", help="include subfolders (e.g. all seasons)"
     )
@@ -539,7 +541,10 @@ def run(args: Args) -> None:
     if not source.is_dir():
         sys.exit(f"Folder not found: {source}")
     out: Path = (
-        Path(args.output).expanduser() if args.output else Path.home() / "emby_merged" / source.name
+        Path(args.output).expanduser()
+        if args.output
+        # The parent keeps e.g. two shows' "Season 01" folders apart.
+        else Path.home() / "emby_merged" / source.parent.name / source.name
     ).resolve()
     # Output names (<base>.mkv) can equal unsuffixed inputs; --overwrite would replace them.
     if out == source:
