@@ -363,6 +363,12 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
     reason: str
     ok: bool
     info: str
+    no_audio: list[MediaFile] = [f for f in group if not f.audio]
+    if no_audio:
+        reason = f"no audio track in '{no_audio[0].path.name}'"
+        print(f"  ✗ {reason}")
+        report.append((name, "skipped", reason))
+        return
     unknown: list[MediaFile] = [f for f in group if not f.lang]
     if unknown:
         reason = (
@@ -378,12 +384,6 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         report.append((name, "skipped", reason))
         return
 
-    no_audio: list[MediaFile] = [f for f in group if not f.audio]
-    if no_audio:
-        reason = f"no audio track in '{no_audio[0].path.name}'"
-        print(f"  ✗ {reason}")
-        report.append((name, "skipped", reason))
-        return
     no_track: list[MediaFile] = [f for f in group if f.select_track() is None]
     if no_track:
         reason = f"audio track in '{no_track[0].path.name}' is ambiguous"
