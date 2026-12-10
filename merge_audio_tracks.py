@@ -431,6 +431,7 @@ def check_starts(part: Path, ordered: list[tuple[int, MediaFile]]) -> str | None
     """
     MP4/MOV partners: their start delay must end up in the result exactly once, whatever
     mkvmerge does with it when the video is dropped. Returns what is wrong, if anything.
+    The result must have one audio track per file in ordered.
     """
     streams: list[dict[str, Any]] = run_json(
         ["ffprobe", "-v", "error", "-of", "json", "-show_entries",
@@ -445,7 +446,7 @@ def check_starts(part: Path, ordered: list[tuple[int, MediaFile]]) -> str | None
     ]
     # A negative --sync drops whole packets, so the first one left may start up to one
     # codec frame late: ~25 ms for AAC or AC-3, but ~90 ms for FLAC or ALAC.
-    for k, ((i, f), start) in enumerate(zip(ordered, starts, strict=False)):
+    for k, ((i, f), start) in enumerate(zip(ordered, starts, strict=True)):
         expected: float = max(f.sync_ms, 0) / 1000
         if i == 0 or not f.start_delays or abs(start - expected) <= START_TOLERANCE:
             continue
