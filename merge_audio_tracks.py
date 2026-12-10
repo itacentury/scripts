@@ -101,8 +101,10 @@ def split_name(stem: str) -> tuple[str, str | None]:
         base: str
         suffix: str
         base, suffix = stem.rsplit(" - ", 1)
-        # 2-letter suffixes are too often titles ('Stephen King - It', '... - Es').
-        lang: str | None = normalize_lang(suffix) if len(suffix.strip()) > 2 else None
+        # 2-letter suffixes are too often titles ('Stephen King - It', '... - Es',
+        # '... - En-Garde'); checked before the hyphen, where normalize_lang splits.
+        head: str = suffix.strip().split("-")[0]
+        lang: str | None = normalize_lang(suffix) if len(head) > 2 else None
         if lang:
             return base.strip(), lang
     return stem.strip(), None
