@@ -380,6 +380,8 @@ def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | Non
         # has the same phase as the clip.
         i: int = max(round(p * main.duration * fps), 1)
         t: float = (i - 0.25) * frame
+        # Near the file start, start is a quarter frame below 0. ffmpeg accepts that, and
+        # clamping it to 0 would move the window off main's frame grid.
         start: float = t - min(n_search, i) * frame
         try:
             clip: Frames = read_frames(main, t, SYNC_CLIP, fps)
