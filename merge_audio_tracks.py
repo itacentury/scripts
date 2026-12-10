@@ -402,13 +402,14 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         report.append((name, f"without {lang_name(f.lang)}", reason))
     partners: list[MediaFile] = [f for f, _ in accepted]
 
-    if args.dry_run:
-        print(f"  → would create: {target}")
-        report.append((name, "mergeable", " + ".join(lang_name(f.lang) for f in [main, *partners])))
-        return
-    if target.exists() and not args.overwrite:
+    exists: bool = target.exists()
+    if exists and not args.overwrite:
         print(f"  - {target.name} already exists (use --overwrite to replace)")
         report.append((name, "exists", str(target)))
+        return
+    if args.dry_run:
+        print(f"  → would {'overwrite' if exists else 'create'}: {target}")
+        report.append((name, "mergeable", " + ".join(lang_name(f.lang) for f in [main, *partners])))
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     print("  … merging", flush=True)
