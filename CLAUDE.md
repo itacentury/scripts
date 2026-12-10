@@ -1,0 +1,105 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this
+repository.
+
+## Overview
+
+Media maintenance scripts for an MKV/MP4 library (Emby/Jellyfin style):
+
+- `merge_audio_tracks.py` merges language versions stored in separate files
+  (`S01E01 - German.mkv` + `S01E01 - English.mkv`) into one MKV with all audio tracks. It
+  never touches the originals; output goes to a separate folder (`-o`, default
+  `~/emby_merged/…`).
+- `reduce_subtitles.sh` removes unwanted embedded subtitle tracks from MKV/MP4/M4V by
+  remuxing (no re-encoding). Originals are moved to a backup dir unless `-B` is given.
+
+Each script's header (module docstring / top comment) is the authoritative user
+documentation: usage, options, edge cases. Keep it in sync with `--help` and the code.
+
+## Code Style
+
+See @docs/code-style.md.
+
+## Commands
+
+Tooling is driven through `uv`:
+
+```bash
+uv sync                      # install deps + dev tools into .venv
+uv run ruff format .         # format
+uv run ruff check            # lint
+uv run mypy                  # strict type check (files listed in [tool.mypy] in pyproject.toml)
+uv run shellcheck *.sh       # lint the bash script (shellcheck-py is a dev dependency)
+uv run pytest                # tests
+```
+
+Running the tools (both support a dry run; check `--help`):
+
+```bash
+./merge_audio_tracks.py "<folder>" [-r] [--no-suffix-lang ger] [--dry-run]
+./reduce_subtitles.sh -n -k "ger eng" <library_dir> <backup_dir>
+```
+
+`merge_audio_tracks.py` is a PEP 723 inline script (`#!/usr/bin/env -S uv run --script`):
+its `# /// script` header must declare the same dependencies and Python version as
+`pyproject.toml`. External tools needed at runtime: `ffmpeg`/`ffprobe` and `mkvmerge`
+(mkvtoolnix); `reduce_subtitles.sh` additionally needs bash ≥ 4.4, GNU coreutils/sed, `jq`
+and `flock`.
+
+A new Python script must be added to `[tool.mypy] files` in `pyproject.toml`, or it is not
+type-checked.
+
+## CI
+
+`.github/workflows/ci.yml` has two jobs that must pass:
+
+- `lint`: `ruff check`, `ruff format --check`, `mypy`, `shellcheck *.sh`.
+- `test`: `pytest` on a matrix of `ubuntu-24.04` and `ubuntu-latest` with ffmpeg and
+  mkvtoolnix installed. mkvmerge output differs between versions (24.04 ships an older v82),
+  so changes to how mkvmerge output is parsed or verified must hold on both.
+
+Tests that need the external tools carry the `needs_tools` marker and are skipped locally
+when ffmpeg/ffprobe/mkvmerge are missing — a green local run can therefore hide failures CI
+will report. The integration tests build short synthetic media with ffmpeg (`FPS`, `LENGTH`
+at the top of the test module).
+
+## Architecture — `merge_audio_tracks.py`
+
+Single module, imported by the tests as `merge_audio_tracks`.
+
+- **Grouping:** `process_folder()` groups video files by base name; `split_name()` strips the
+  language suffix after `" - "` using the `LANGUAGES` alias table. Two-letter codes count as
+  languages only in tags, options and region-coded suffixes (`de-DE`), so titles like
+  `Show - S01E01 - Pilot` are not misread.
+- **Per group, `process_group()`** runs one linear pipeline: analyse each file
+  (`MediaFile` = `ffprobe` + `mkvmerge -J`), `compare()` frame rates and durations, measure
+  each partner's video offset with the frame check (`measure_offset()` / `match_clip()` on
+  small grayscale frames at `SYNC_POINTS`), `merge()` with `mkvmerge --sync`, then verify the
+  audio starts in the result with `check_starts()` against `START_TOLERANCE`.
+- **Tuning constants** (`SYNC_*`, `START_TOLERANCE`, `FRAME_SIZE`, `LOG_KEEP`) live at the top
+  of the module with their reasoning; change values there, not inline.
+- **External tools** run through `run_tool()` / `run_json()` with `TOOL_ENV` (UTF-8 locale).
+  `run_tool()` never raises on the exit code because mkvmerge uses 1 for warnings; callers
+  decide. Per-group failures are expected as `RuntimeError` (and a few others in
+  `process_folder()`), reported, and the run continues.
+- **Logging:** `Tee` duplicates stdout/stderr into the log opened by `open_log()`;
+  `prune_logs()` keeps the newest `LOG_KEEP` per kind. `print_summary()` prints the final
+  status table from the collected `Report`.
+
+## Architecture — `reduce_subtitles.sh`
+
+- Probes each file (`probe_subtitles`, JSON via `jq`), keeps subtitle tracks whose language is
+  in `--keep` (normalised by `lang_key`, ISO 639-1/-2 and BCP 47), and skips files with fewer
+  than `--min-remove` unwanted tracks.
+- Remuxes to `<file>.reduce-subs.tmp` next to the original (mkvmerge for MKV, ffmpeg for
+  MP4/M4V), checks it with `verify_output`, copies owner/mode, then backs up and swaps.
+  Stale temp files from an aborted run are removed on the next run.
+- Files with other hard links are skipped unless `-H`; a global `flock` lock file prevents
+  concurrent runs; cleanup happens in the `EXIT` trap.
+
+## Repository notes
+
+- `logs/` holds runtime logs of both scripts and is gitignored.
+- The repository has no package (`[tool.uv] package = false`); tests import the script via
+  `pythonpath = ["."]`.
