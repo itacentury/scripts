@@ -546,6 +546,7 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         return
     accepted: list[tuple[MediaFile, str]] = []
     rejected: list[tuple[MediaFile, str]] = []
+    unverified: dict[MediaFile, str] = {}
     for f in group:
         if f is main:
             continue
@@ -554,6 +555,8 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         if ok and not args.no_frame_check:
             ok, offset, sync_info = measure_offset(main, f)
             reason = f"{reason}, {sync_info}" if ok else sync_info
+            if ok and offset is None:
+                unverified[f] = sync_info.removeprefix("⚠ ")
         # Partner frames come `offset` later, so its audio must start that much earlier.
         f.sync_ms = round((f.start_delays.get(cast(int, f.track), 0) - (offset or 0)) * 1000)
         print(
@@ -567,16 +570,28 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
     for f, reason in rejected:  # partly matching: still report the rest
         report.append((name, f"without {lang_name(f.lang)}", reason))
     partners: list[MediaFile] = [f for f, _ in accepted]
+    # Shown in the summary too, so they do not scroll past on a library run
+    warnings: list[str] = [
+        w
+        for f in [main, *partners]
+        for w in (
+            f"{f.path.name}: {f.warning}" if f.warning else "",
+            f"{lang_name(f.lang)}: {unverified[f]}" if f in unverified else "",
+        )
+        if w
+    ]
+    suffix: str = " (unverified)" if warnings else ""
+    details: str = "; ".join([" + ".join(track_label(f) for f in [main, *partners]), *warnings])
 
     if args.dry_run:
         print(f"  → would {'overwrite' if exists else 'create'}: {target}")
-        report.append((name, "mergeable", " + ".join(track_label(f) for f in [main, *partners])))
+        report.append((name, "mergeable" + suffix, details))
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     print("  … merging", flush=True)
     ok, info = merge(main, partners, target, args.default_lang, args.tolerance)
     print(f"  {'✓ done: ' + str(target) if ok else '✗ ' + info}")
-    report.append((name, "merged" if ok else "error", info))
+    report.append((name, "merged" + suffix, details) if ok else (name, "error", info))
 
 
 class Tee:
@@ -763,8 +778,8 @@ def print_summary(report: Report, out: Path) -> None:
     if not report:
         print("  No file groups with multiple language versions found.")
     for name, status, info in report:
-        print(f"  {status:18} {name}  ({info})")
-    if any(s == "merged" for _, s, _ in report):
+        print(f"  {status:22} {name}  ({info})")
+    if any(s.startswith("merged") for _, s, _ in report):
         print(
             f"\nResults are in: {out}\n"
             "Spot-check a few files first, then replace the old ones and rescan Emby."
