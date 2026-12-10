@@ -579,7 +579,8 @@ def run(args: Args) -> None:
         Path(args.output).expanduser() if args.output else default_out / source.name
     ).resolve()
     # Output names (<base>.mkv) can equal unsuffixed inputs; --overwrite would replace them.
-    if out == source:
+    # samefile also catches other spellings (case-insensitive mounts, bind mounts).
+    if out == source or (out.exists() and out.samefile(source)):
         sys.exit(f"Output folder must differ from the source folder: {out}")
 
     folders: list[Path] = [source]
