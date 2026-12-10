@@ -281,30 +281,38 @@ def merge(
     ]
     cmd += ["--track-order", ",".join(order)]
 
-    r: subprocess.CompletedProcess[str] = run_tool(cmd)
-    if r.returncode >= 2:
-        part.unlink(missing_ok=True)
-        errors: list[str] = [line for line in r.stdout.splitlines() if "Error" in line]
-        return False, (errors[-1] if errors else r.stdout.strip()[-300:])
+    # The finally also removes the .part file on exceptions and Ctrl+C; subprocess.run
+    # kills mkvmerge before re-raising.
+    try:
+        r: subprocess.CompletedProcess[str] = run_tool(cmd)
+        if r.returncode >= 2:
+            errors: list[str] = [line for line in r.stdout.splitlines() if "Error" in line]
+            return False, (errors[-1] if errors else r.stdout.strip()[-300:])
 
-    # Sanity check: duration and number of audio tracks of the result
-    result: dict[str, Any] = run_json(["mkvmerge", "-J", str(part)])
-    n_audio: int = sum(1 for t in result["tracks"] if t["type"] == "audio")
-    duration: float = result.get("container", {}).get("properties", {}).get("duration", 0) / 1e9
-    # The container lasts as long as its longest track, which may be a partner's audio.
-    if n_audio != len(files) or (duration and abs(duration - main.duration) > max(tolerance, 2)):
+        # Sanity check: duration and number of audio tracks of the result
+        result: dict[str, Any] = run_json(["mkvmerge", "-J", str(part)])
+        n_audio: int = sum(1 for t in result["tracks"] if t["type"] == "audio")
+        duration: float = result.get("container", {}).get("properties", {}).get("duration", 0) / 1e9
+        # The container lasts as long as its longest track, which may be a partner's audio.
+        if n_audio != len(files) or (
+            duration and abs(duration - main.duration) > max(tolerance, 2)
+        ):
+            return False, f"sanity check failed ({n_audio} audio tracks, {duration:.1f} s)"
+        part.rename(target)
+    finally:
         part.unlink(missing_ok=True)
-        return False, f"sanity check failed ({n_audio} audio tracks, {duration:.1f} s)"
-    part.rename(target)
     return True, " + ".join(lang_name(lang) for lang in langs)
 
 
-def process_folder(  # noqa: PLR0912, PLR0915 - one linear pipeline per group
-    folder: Path, out_folder: Path, args: Args, report: Report
-) -> None:
-    paths: list[Path] = sorted(
-        p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS
-    )
+def process_folder(folder: Path, out_folder: Path, args: Args, report: Report) -> None:
+    try:
+        paths: list[Path] = sorted(
+            p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS
+        )
+    except OSError as e:
+        print(f"\n✗ {folder}: cannot read folder: {e}")
+        report.append((folder.name, "error", str(e)))
+        return
     groups: dict[str, list[Path]] = {}
     for p in paths:
         groups.setdefault(split_name(p.stem)[0], []).append(p)
@@ -314,93 +322,99 @@ def process_folder(  # noqa: PLR0912, PLR0915 - one linear pipeline per group
             continue
         name: str = f"{folder.name}/{base}"
         print(f"\n▶ {name}")
+        # One broken file or failing tool must not end a run over a whole library.
         try:
-            group: list[MediaFile] = [MediaFile(p) for p in group_paths]
-        except (RuntimeError, json.JSONDecodeError) as e:
-            print(f"  ✗ analysis failed: {e}")
+            process_group(name, group_paths, out_folder / f"{base}.mkv", args, report)
+        except (OSError, RuntimeError, ValueError, KeyError) as e:
+            print(f"  ✗ error: {e}")
             report.append((name, "error", str(e)))
-            continue
 
-        for f in group:
-            f.detect_lang(args.no_suffix_lang)
-            tracks: str = (
-                ", ".join(
-                    f"ID {a['id']}={a['lang'] or 'und'} {a['codec']} {a['channels']}ch"
-                    for a in f.audio
-                )
-                or "none"
-            )
-            print(
-                f"  {f.path.name}\n"
-                f"     language: {f.lang or '?':4}  {f.width}x{f.height}  "
-                f"{fps_text(f.fps)} fps  {f.duration:.2f} s  audio: {tracks}"
-            )
 
-        reason: str
-        ok: bool
-        info: str
-        unknown: list[MediaFile] = [f for f in group if not f.lang]
-        if unknown:
-            reason = (
-                f"language of '{unknown[0].path.name}' unknown "
-                "(add a suffix or pass --no-suffix-lang)"
-            )
-            print(f"  ✗ {reason}")
-            report.append((name, "skipped", reason))
-            continue
-        langs: list[str | None] = [f.lang for f in group]
-        if len(set(langs)) != len(langs):
-            reason = f"duplicate language ({', '.join(lang or '?' for lang in langs)})"
-            print(f"  ✗ {reason}")
-            report.append((name, "skipped", reason))
-            continue
+def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per group
+    name: str, group_paths: list[Path], target: Path, args: Args, report: Report
+) -> None:
+    try:
+        group: list[MediaFile] = [MediaFile(p) for p in group_paths]
+    except (RuntimeError, json.JSONDecodeError) as e:
+        print(f"  ✗ analysis failed: {e}")
+        report.append((name, "error", str(e)))
+        return
 
-        no_track: list[MediaFile] = [f for f in group if f.select_track() is None]
-        if no_track:
-            reason = f"audio track in '{no_track[0].path.name}' is ambiguous"
-            print(f"  ✗ {reason}")
-            report.append((name, "skipped", reason))
-            continue
-        for f in group:
-            if f.warning:
-                print(f"  ⚠ {f.path.name}: {f.warning}")
-
-        main: MediaFile = max(group, key=lambda f: (f.pixels, f.path.stat().st_size))
-        print(f"  video from: {main.path.name} ({main.width}x{main.height}), audio ID {main.track}")
-        accepted: list[tuple[MediaFile, str]] = []
-        rejected: list[tuple[MediaFile, str]] = []
-        for f in group:
-            if f is main:
-                continue
-            ok, reason = compare(main, f, args.tolerance)
-            print(
-                f"  {'✓' if ok else '✗'} {lang_name(f.lang)}: {reason}"
-                + (f", audio ID {f.track}" if ok else "")
+    for f in group:
+        f.detect_lang(args.no_suffix_lang)
+        tracks: str = (
+            ", ".join(
+                f"ID {a['id']}={a['lang'] or 'und'} {a['codec']} {a['channels']}ch" for a in f.audio
             )
-            (accepted if ok else rejected).append((f, reason))
-        if not accepted:
-            report.append((name, "skipped", "; ".join(r for _, r in rejected)))
-            continue
-        for f, reason in rejected:  # partly matching: still report the rest
-            report.append((name, f"without {lang_name(f.lang)}", reason))
-        partners: list[MediaFile] = [f for f, _ in accepted]
+            or "none"
+        )
+        print(
+            f"  {f.path.name}\n"
+            f"     language: {f.lang or '?':4}  {f.width}x{f.height}  "
+            f"{fps_text(f.fps)} fps  {f.duration:.2f} s  audio: {tracks}"
+        )
 
-        target: Path = out_folder / f"{base}.mkv"
-        if args.dry_run:
-            print(f"  → would create: {target}")
-            report.append(
-                (name, "mergeable", " + ".join(lang_name(f.lang) for f in [main, *partners]))
-            )
+    reason: str
+    ok: bool
+    info: str
+    unknown: list[MediaFile] = [f for f in group if not f.lang]
+    if unknown:
+        reason = (
+            f"language of '{unknown[0].path.name}' unknown (add a suffix or pass --no-suffix-lang)"
+        )
+        print(f"  ✗ {reason}")
+        report.append((name, "skipped", reason))
+        return
+    langs: list[str | None] = [f.lang for f in group]
+    if len(set(langs)) != len(langs):
+        reason = f"duplicate language ({', '.join(lang or '?' for lang in langs)})"
+        print(f"  ✗ {reason}")
+        report.append((name, "skipped", reason))
+        return
+
+    no_track: list[MediaFile] = [f for f in group if f.select_track() is None]
+    if no_track:
+        reason = f"audio track in '{no_track[0].path.name}' is ambiguous"
+        print(f"  ✗ {reason}")
+        report.append((name, "skipped", reason))
+        return
+    for f in group:
+        if f.warning:
+            print(f"  ⚠ {f.path.name}: {f.warning}")
+
+    main: MediaFile = max(group, key=lambda f: (f.pixels, f.path.stat().st_size))
+    print(f"  video from: {main.path.name} ({main.width}x{main.height}), audio ID {main.track}")
+    accepted: list[tuple[MediaFile, str]] = []
+    rejected: list[tuple[MediaFile, str]] = []
+    for f in group:
+        if f is main:
             continue
-        if target.exists() and not args.overwrite:
-            print(f"  - {target.name} already exists (use --overwrite to replace)")
-            report.append((name, "exists", str(target)))
-            continue
-        out_folder.mkdir(parents=True, exist_ok=True)
-        print("  … merging", flush=True)
-        ok, info = merge(main, partners, target, args.default_lang, args.tolerance)
-        print(f"  {'✓ done: ' + str(target) if ok else '✗ ' + info}")
-        report.append((name, "merged" if ok else "error", info))
+        ok, reason = compare(main, f, args.tolerance)
+        print(
+            f"  {'✓' if ok else '✗'} {lang_name(f.lang)}: {reason}"
+            + (f", audio ID {f.track}" if ok else "")
+        )
+        (accepted if ok else rejected).append((f, reason))
+    if not accepted:
+        report.append((name, "skipped", "; ".join(r for _, r in rejected)))
+        return
+    for f, reason in rejected:  # partly matching: still report the rest
+        report.append((name, f"without {lang_name(f.lang)}", reason))
+    partners: list[MediaFile] = [f for f, _ in accepted]
+
+    if args.dry_run:
+        print(f"  → would create: {target}")
+        report.append((name, "mergeable", " + ".join(lang_name(f.lang) for f in [main, *partners])))
+        return
+    if target.exists() and not args.overwrite:
+        print(f"  - {target.name} already exists (use --overwrite to replace)")
+        report.append((name, "exists", str(target)))
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    print("  … merging", flush=True)
+    ok, info = merge(main, partners, target, args.default_lang, args.tolerance)
+    print(f"  {'✓ done: ' + str(target) if ok else '✗ ' + info}")
+    report.append((name, "merged" if ok else "error", info))
 
 
 class Tee:
@@ -556,9 +570,14 @@ def run(args: Args) -> None:
             p for p in source.rglob("*") if p.is_dir() and out not in p.parents and p != out
         )
     report: Report = []
-    for folder in folders:
-        process_folder(folder, out / folder.relative_to(source), args, report)
+    try:
+        for folder in folders:
+            process_folder(folder, out / folder.relative_to(source), args, report)
+    finally:  # also on Ctrl+C, so finished groups are not lost
+        print_summary(report, out)
 
+
+def print_summary(report: Report, out: Path) -> None:
     print("\n" + "=" * 70 + "\nSummary")
     if not report:
         print("  No file groups with multiple language versions found.")
