@@ -839,8 +839,9 @@ def print_summary(report: Report, out: Path) -> None:
     print("\n" + "=" * 70 + "\nSummary")
     if not report:
         print("  No file groups with multiple language versions found.")
+    width: int = max((len(s) for _, s, _ in report), default=0)
     for name, status, info in report:
-        print(f"  {status:22} {name}  ({info})")
+        print(f"  {status:{width}} {name}  ({info})")
     if any(s.startswith("merged") for _, s, _ in report):
         print(
             f"\nResults are in: {out}\n"
