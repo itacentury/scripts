@@ -326,17 +326,19 @@ def process_folder(folder: Path, out_folder: Path, args: Args, report: Report) -
     for base, group_paths in sorted(groups.items()):
         name: str = f"{folder.name}/{base}"
         if len(group_paths) < 2:
-            # A suffix hints at a missing or misnamed partner; plain names are single versions.
+            # A language suffix hints at a missing or misnamed partner; other names
+            # ('Show - S01E01 - Title') are single versions.
             stem: str = group_paths[0].stem
-            if " - " in stem:
-                hint: str = (
-                    "2-letter suffixes are not read as languages"
-                    if len(suffix := stem.rsplit(" - ", 1)[1].strip()) == 2
-                    and suffix.lower() in ALIASES
-                    else "no other language version found"
-                )
-                print(f"\n- {folder.name}/{group_paths[0].name}: no partner file ({hint})")
-                report.append((name, "no partner", hint))
+            suffix: str = stem.rsplit(" - ", 1)[1].strip() if " - " in stem else ""
+            hint: str
+            if split_name(stem)[1]:
+                hint = "no other language version found"
+            elif len(suffix) == 2 and suffix.lower() in ALIASES:
+                hint = "2-letter suffixes are not read as languages"
+            else:
+                continue
+            print(f"\n- {folder.name}/{group_paths[0].name}: no partner file ({hint})")
+            report.append((name, "no partner", hint))
             continue
         print(f"\n▶ {name}")
         # One broken file or failing tool must not end a run over a whole library.
