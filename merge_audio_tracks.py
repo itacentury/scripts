@@ -460,7 +460,7 @@ def check_starts(part: Path, ordered: list[tuple[int, MediaFile]]) -> str | None
             continue
         # ffprobe lists the audio tracks in mkvmerge's order, as start_delays relies on too
         index: int = next(n for n, a in enumerate(f.audio) if a["id"] == f.track)
-        if f.sync_ms >= 0 or abs(start - expected) > first_packet_duration(f.path, index):
+        if f.sync_ms >= 0 or not 0 <= start - expected <= first_packet_duration(f.path, index):
             return f"{lang_name(f.lang)} starts at {start:.3f} s, expected {expected:.3f} s"
     return None
 
