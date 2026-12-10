@@ -537,10 +537,11 @@ def run(args: Args) -> None:
     if not source.is_dir():
         sys.exit(f"Folder not found: {source}")
     out: Path = (
-        Path(args.output).expanduser().resolve()
-        if args.output
-        else Path.home() / "emby_merged" / source.name
-    )
+        Path(args.output).expanduser() if args.output else Path.home() / "emby_merged" / source.name
+    ).resolve()
+    # Output names (<base>.mkv) can equal unsuffixed inputs; --overwrite would replace them.
+    if out == source:
+        sys.exit(f"Output folder must differ from the source folder: {out}")
 
     folders: list[Path] = [source]
     if args.recursive:
