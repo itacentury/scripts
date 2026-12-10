@@ -576,7 +576,7 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
 ) -> None:
     try:
         group: list[MediaFile] = [MediaFile(p) for p in group_paths]
-    except (RuntimeError, json.JSONDecodeError) as e:
+    except RuntimeError as e:
         print(f"  ✗ analysis failed: {e}")
         report.append((name, "error", str(e)))
         return
