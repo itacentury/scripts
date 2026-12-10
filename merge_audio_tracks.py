@@ -178,6 +178,7 @@ class MediaFile:
     sync_ms: int  # mkvmerge --sync delay for the selected audio track
     start_delays: dict[int, float]  # audio track ID -> start after the video (MP4/MOV only)
     delay_error: str | None  # why start_delays could not be read
+    seek_shift: float  # video start minus container start: -ss counts from the latter
     duration: float
     width: int
     height: int
@@ -203,7 +204,7 @@ class MediaFile:
                 "-of",
                 "json",
                 "-show_entries",
-                "format=duration,format_name:stream=index,codec_type,width,height,r_frame_rate,"
+                "format=duration,format_name,start_time:stream=index,codec_type,width,height,r_frame_rate,"
                 "avg_frame_rate,start_time:stream_disposition=attached_pic",
                 str(path),
             ]
@@ -215,6 +216,9 @@ class MediaFile:
             if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
         ]
         v: dict[str, Any] = video[0] if video else {}
+        self.seek_shift = float(v.get("start_time") or 0) - float(
+            ff.get("format", {}).get("start_time") or 0
+        )
         self.width = v.get("width", 0)
         self.height = v.get("height", 0)
         # r_frame_rate is the timebase-like base rate: for VFR or soft-telecined video it can
@@ -313,13 +317,17 @@ def compare(main: MediaFile, other: MediaFile, tolerance: float) -> tuple[bool, 
 Frames: TypeAlias = npt.NDArray[np.float32]
 
 
-def read_frames(path: Path, start: float, length: float, fps: Fraction) -> Frames:
-    """Decodes tiny grayscale frames on the given fps grid, each z-normalized (black -> 0)."""
+def read_frames(f: MediaFile, start: float, length: float, fps: Fraction) -> Frames:
+    """
+    Decodes tiny grayscale frames on the given fps grid, each z-normalized (black -> 0).
+    start counts from the video stream's start.
+    """
     w, h = FRAME_SIZE
-    # -ss before -i seeks frame-accurately when decoding; V skips attached cover pictures.
+    # -ss before -i seeks frame-accurately when decoding, counted from the container's start
+    # (the earliest stream, e.g. AAC audio with priming); V skips attached cover pictures.
     cmd: list[str] = [
         "ffmpeg", "-v", "error", "-nostdin",
-        "-ss", f"{start:.3f}", "-i", str(path), "-t", f"{length:.3f}",
+        "-ss", f"{start + f.seek_shift:.3f}", "-i", str(f.path), "-t", f"{length:.3f}",
         "-map", "0:V:0", "-vf", f"fps={fps.numerator}/{fps.denominator},scale={w}:{h},format=gray",
         "-f", "rawvideo", "-",
     ]  # fmt: skip
@@ -365,17 +373,16 @@ def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | Non
     offsets: list[float] = []
     errors: list[str] = []
     for p in SYNC_POINTS:
-        # Both reads start on main's frame grid, a quarter frame before a frame: the decoded
-        # frames then do not depend on how the seek and the fps filter treat frames near the
-        # start, nor on ms-rounded timestamps, and the window has the same phase as the clip.
+        # Both reads start on main's frame grid, counted from each file's video start, a quarter
+        # frame before a frame: the decoded frames then do not depend on how the seek and the
+        # fps filter treat frames near the start, nor on ms-rounded timestamps, and the window
+        # has the same phase as the clip.
         i: int = max(round(p * main.duration * fps), 1)
         t: float = (i - 0.25) * frame
         start: float = t - min(n_search, i) * frame
         try:
-            clip: Frames = read_frames(main.path, t, SYNC_CLIP, fps)
-            window: Frames = read_frames(
-                other.path, start, t - start + SYNC_CLIP + SYNC_SEARCH, fps
-            )
+            clip: Frames = read_frames(main, t, SYNC_CLIP, fps)
+            window: Frames = read_frames(other, start, t - start + SYNC_CLIP + SYNC_SEARCH, fps)
         except RuntimeError as e:  # one bad spot is treated like an unusable scene
             errors.append(str(e))
             continue
