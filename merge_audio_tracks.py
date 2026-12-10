@@ -299,10 +299,10 @@ def merge(
         result: dict[str, Any] = run_json(["mkvmerge", "-J", str(part)])
         n_audio: int = sum(1 for t in result["tracks"] if t["type"] == "audio")
         duration: float = result.get("container", {}).get("properties", {}).get("duration", 0) / 1e9
+        if not duration:
+            return False, "sanity check failed (duration of the result unreadable)"
         # The container lasts as long as its longest track, which may be a partner's audio.
-        if n_audio != len(files) or (
-            duration and abs(duration - main.duration) > max(tolerance, 2)
-        ):
+        if n_audio != len(files) or abs(duration - main.duration) > max(tolerance, 2):
             return False, f"sanity check failed ({n_audio} audio tracks, {duration:.1f} s)"
         part.rename(target)
     finally:
