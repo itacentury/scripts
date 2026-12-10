@@ -252,10 +252,11 @@ class MediaFile:
             ff_audio: list[dict[str, Any]] = [
                 s for s in ff.get("streams", []) if s.get("codec_type") == "audio"
             ]
+            delays: list[float] = [float(s.get("start_time") or 0) - v_start for s in ff_audio]
             if len(ff_audio) == len(self.audio):
-                for a, s in zip(self.audio, ff_audio, strict=True):
-                    self.start_delays[a["id"]] = float(s.get("start_time") or 0) - v_start
-            else:
+                for a, d in zip(self.audio, delays, strict=True):
+                    self.start_delays[a["id"]] = d
+            elif any(abs(d) >= 0.001 for d in delays):  # without a delay nothing is lost
                 self.delay_error = (
                     f"audio start delay not readable (ffprobe lists {len(ff_audio)}, mkvmerge "
                     f"{len(self.audio)} audio tracks) - a delayed track stays out of sync"
