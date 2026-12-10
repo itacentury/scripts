@@ -1,6 +1,8 @@
+import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import numpy as np
@@ -136,3 +138,17 @@ def test_mp4_partner_keeps_audio_delay(tmp_path: Path) -> None:
     assert r.returncode == 0, r.stdout + r.stderr
     _, _, english = stream_starts(out / "M.mkv")  # video, Deutsch (default), English
     assert english == pytest.approx(audio_start - video_start, abs=0.002)
+
+
+def test_script_dependencies_match_pyproject() -> None:
+    """The PEP 723 header keeps the script standalone; it must not drift from pyproject."""
+    block: re.Match[str] | None = re.search(
+        r"^# /// script\n(.*?)^# ///$", SCRIPT.read_text(), re.MULTILINE | re.DOTALL
+    )
+    assert block
+    header: str = "".join(
+        line.removeprefix("# ").removeprefix("#") for line in block[1].splitlines(True)
+    )
+    pyproject: Path = SCRIPT.parent / "pyproject.toml"
+    project: dict[str, list[str]] = tomllib.loads(pyproject.read_text())["project"]
+    assert tomllib.loads(header)["dependencies"] == project["dependencies"]
