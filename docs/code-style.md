@@ -63,6 +63,8 @@ Target version is Python 3.11 (`requires-python`, ruff and mypy targets).
 - Start with `set -euo pipefail`; check the required bash version explicitly when using
   features beyond the baseline (the script needs ≥ 4.4).
 - Must pass `shellcheck` cleanly. Every `# shellcheck disable=…` carries a reason comment.
+  Use `uv run shellcheck`, the version pinned in `uv.lock`; older distro versions (< 0.10)
+  do not know SC2329.
 - Declare function variables `local`. Use `UPPER_CASE` for option/config globals,
   `lower_case` for everything else.
 - Quote every expansion (`"$file"`, `"${args[@]}"`); use `[[ … ]]` for tests and arrays for
