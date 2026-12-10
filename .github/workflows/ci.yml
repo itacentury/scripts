@@ -21,5 +21,20 @@ jobs:
       - run: uv run ruff format --check
       - run: uv run mypy
       - run: uv run shellcheck *.sh
+
+  test:
+    # mkvmerge output differs between versions; 24.04 ships an older mkvtoolnix (v82).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --locked
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg mkvtoolnix
+      - run: mkvmerge --version
       - run: uv run pytest

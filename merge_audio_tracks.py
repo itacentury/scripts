@@ -60,6 +60,7 @@ SYNC_SEARCH: float = 3.0  # seconds searched before and after in the partner
 SYNC_MIN_CORR: float = 0.8  # the best match must correlate at least this well
 SYNC_MIN_MARGIN: float = 0.005  # and beat shifts > 2 frames away by this much (not static)
 SYNC_MIN_POINTS: int = 2  # usable points needed to trust the result
+START_TOLERANCE: float = 0.05  # allowed error of a partner's audio start in the result (s)
 FRAME_SIZE: tuple[int, int] = (32, 18)
 
 # mkvmerge decodes paths and encodes output with the locale's charset; in a non-UTF-8
@@ -200,7 +201,7 @@ class MediaFile:
                 "-of",
                 "json",
                 "-show_entries",
-                "format=duration:stream=index,codec_type,width,height,r_frame_rate,"
+                "format=duration,format_name:stream=index,codec_type,width,height,r_frame_rate,"
                 "avg_frame_rate,start_time:stream_disposition=attached_pic",
                 str(path),
             ]
@@ -237,8 +238,9 @@ class MediaFile:
         ]
 
         # mkvmerge moves MP4/MOV audio to 0 when the video is dropped (-D), losing its delay.
+        # ffprobe's format name is used: mkvmerge's container type string differs by version.
         self.start_delays = {}
-        if mkv.get("container", {}).get("type") == "MP4/QuickTime":
+        if "mov" in str(ff.get("format", {}).get("format_name", "")).split(","):
             v_start: float = float(v.get("start_time") or 0)
             ff_audio: list[dict[str, Any]] = [
                 s for s in ff.get("streams", []) if s.get("codec_type") == "audio"
@@ -428,10 +430,10 @@ def merge(
         cmd.append(str(f.path))
     # Track order: video, then default language first, then remaining audio tracks
     order: list[str] = [f"0:{v}" for v in main.video_ids]
-    order += [
-        f"{i}:{f.track}"
-        for i, f in sorted(enumerate(files), key=lambda x: x[1].lang != default_lang)
-    ]
+    ordered: list[tuple[int, MediaFile]] = sorted(
+        enumerate(files), key=lambda x: x[1].lang != default_lang
+    )
+    order += [f"{i}:{f.track}" for i, f in ordered]
     cmd += ["--track-order", ",".join(order)]
 
     # The finally also removes the .part file on exceptions and Ctrl+C; subprocess.run
@@ -455,6 +457,28 @@ def merge(
         allowed: float = max(tolerance, 2) + max(abs(f.sync_ms) for f in files) / 1000
         if n_audio != len(files) or abs(duration - main.duration) > allowed:
             return False, f"sanity check failed ({n_audio} audio tracks, {duration:.1f} s)"
+        # MP4/MOV partners: their start delay must end up in the result exactly once,
+        # whatever mkvmerge does with it when the video is dropped.
+        streams: list[dict[str, Any]] = run_json(
+            ["ffprobe", "-v", "error", "-of", "json", "-show_entries",
+             "stream=codec_type,start_time", str(part)]
+        ).get("streams", [])  # fmt: skip
+        v_start: float = next(
+            (float(s.get("start_time") or 0) for s in streams if s.get("codec_type") == "video"),
+            0.0,
+        )
+        starts: list[float] = [
+            float(s.get("start_time") or 0) - v_start
+            for s in streams
+            if s.get("codec_type") == "audio"
+        ]
+        for (i, f), start in zip(ordered, starts, strict=False):
+            expected: float = max(f.sync_ms, 0) / 1000
+            if i > 0 and f.start_delays and abs(start - expected) > START_TOLERANCE:
+                return False, (
+                    f"sanity check failed ({lang_name(f.lang)} starts at {start:.3f} s, "
+                    f"expected {expected:.3f} s)"
+                )
         part.rename(target)
     finally:
         part.unlink(missing_ok=True)
