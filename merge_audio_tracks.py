@@ -820,6 +820,17 @@ def parse_args() -> Args:
     return ap.parse_args(namespace=Args())
 
 
+def require_folder(path: Path) -> None:
+    """Exit with a message unless *path* is a readable folder."""
+    # is_dir() returns False for a missing path but raises on EACCES (e.g. an NFS mount).
+    try:
+        is_folder: bool = path.is_dir()
+    except PermissionError:
+        sys.exit(f"No permission to read folder: {path} (check the mount's user/group mapping)")
+    if not is_folder:
+        sys.exit(f"Folder not found: {path}")
+
+
 def run(args: Args) -> None:
     for prog in ("ffprobe", "ffmpeg", "mkvmerge"):
         if not shutil.which(prog):
@@ -837,8 +848,7 @@ def run(args: Args) -> None:
             setattr(args, opt, code)
 
     source: Path = Path(args.folder).expanduser().resolve()
-    if not source.is_dir():
-        sys.exit(f"Folder not found: {source}")
+    require_folder(source)
     # The parent keeps e.g. two shows' "Season 01" folders apart. When -r descends into
     # subfolders with videos (a show folder), they do that, so a season ends up at
     # <show>/<season> either way. Only needed for the default, so -o skips the scan.
