@@ -23,6 +23,10 @@ Steps for each episode/movie:
      (MP4/MOV audio that starts after its video keeps that delay)
 The original files are never modified.
 
+Requires: uv (runs this script and fetches Python >= 3.11 and numpy itself; not in apt, see
+          https://docs.astral.sh/uv/), ffmpeg/ffprobe, mkvmerge (mkvtoolnix).
+          See README.md for setup.
+
 Examples:
     ./merge_audio_tracks.py "/mnt/media/Series/Gravity Falls/Season 01" \
         --no-suffix-lang ger --dry-run

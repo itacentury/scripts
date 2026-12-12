@@ -81,6 +81,7 @@
 #           jq, flock.
 # Optional: pkill (procps); without it, an early exit during a large library may take up
 #           to 10 s longer.
+# See README.md for setup.
 
 set -euo pipefail
 

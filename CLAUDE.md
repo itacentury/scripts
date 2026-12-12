@@ -100,6 +100,8 @@ Single module, imported by the tests as `merge_audio_tracks`.
 
 ## Repository notes
 
+- `README.md` holds the end-user setup; keep it and the "Requires" lines of the script headers
+  in sync with the runtime dependencies.
 - `logs/` holds runtime logs of both scripts and is gitignored.
 - The repository has no package (`[tool.uv] package = false`); tests import the script via
   `pythonpath = ["."]`.
