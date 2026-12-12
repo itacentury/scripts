@@ -42,15 +42,17 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import traceback
+from collections.abc import Callable
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, TextIO, TypeAlias, TypedDict, cast
+from typing import IO, Any, TextIO, TypeAlias, TypedDict, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -72,6 +74,7 @@ FRAME_SIZE: tuple[int, int] = (32, 18)
 # mkvmerge decodes paths and encodes output with the locale's charset; in a non-UTF-8
 # locale (e.g. C/POSIX) it cannot open non-ASCII paths and truncates its JSON.
 TOOL_ENV: dict[str, str] = {**os.environ, "LC_ALL": "C.UTF-8"}
+PROGRESS_LINE: re.Pattern[str] = re.compile(r"Progress: (\d+)%")  # mkvmerge, English via TOOL_ENV
 
 # Canonical ISO 639-2 code -> spellings that appear as file suffixes or track tags.
 # 2-letter codes are accepted in tags, options and region-coded suffixes only (see split_name).
@@ -164,6 +167,63 @@ def run_tool(cmd: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         cmd, check=False, capture_output=True, env=TOOL_ENV, encoding="utf-8", errors="replace"
     )
+
+
+def run_with_progress(
+    cmd: list[str], on_progress: Callable[[int], None]
+) -> subprocess.CompletedProcess[str]:
+    """Runs mkvmerge like run_tool(), passing its progress percentages to on_progress."""
+    # Universal newlines split mkvmerge's "Progress: N%\r" updates into lines. stderr is merged
+    # into stdout, so neither pipe can fill up and block mkvmerge.
+    kept: list[str] = []
+    with subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=TOOL_ENV,
+        encoding="utf-8",
+        errors="replace",
+    ) as proc:
+        try:
+            for line in cast(IO[str], proc.stdout):
+                match: re.Match[str] | None = PROGRESS_LINE.fullmatch(line.strip())
+                if match:
+                    on_progress(int(match[1]))
+                else:
+                    kept.append(line)
+        except BaseException:  # Ctrl+C included: do not leave mkvmerge writing the .part file
+            proc.kill()
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, "".join(kept), "")
+
+
+def progress_bar(percent: int, width: int = 30) -> str:
+    clamped: int = min(max(percent, 0), 100)
+    filled: int = round(width * clamped / 100)
+    return f"[{'█' * filled}{'░' * (width - filled)}] {clamped:3d}%"
+
+
+def terminal() -> TextIO | None:
+    """The terminal behind stdout, bypassing the log, or None if stdout is not a terminal."""
+    stream: TextIO = sys.stdout.stream if isinstance(sys.stdout, Tee) else sys.stdout
+    return stream if stream.isatty() else None
+
+
+def run_with_bar(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    """Runs mkvmerge with a progress bar on the terminal; the log does not get it."""
+    screen: TextIO | None = terminal()
+    if screen is None:
+        return run_with_progress(cmd, lambda _: None)
+
+    def show(percent: int) -> None:
+        screen.write(f"\r    {progress_bar(percent)}")
+        screen.flush()
+
+    try:
+        return run_with_progress(cmd, show)
+    finally:
+        screen.write("\r\033[K")  # clear the bar line for the result line
+        screen.flush()
 
 
 def run_json(cmd: list[str]) -> dict[str, Any]:
@@ -507,10 +567,10 @@ def merge(
     order += [f"{i}:{f.track}" for i, f in ordered]
     cmd += ["--track-order", ",".join(order)]
 
-    # The finally also removes the .part file on exceptions and Ctrl+C; subprocess.run
+    # The finally also removes the .part file on exceptions and Ctrl+C; run_with_progress
     # kills mkvmerge before re-raising.
     try:
-        r: subprocess.CompletedProcess[str] = run_tool(cmd)
+        r: subprocess.CompletedProcess[str] = run_with_bar(cmd)
         if r.returncode < 0:
             return False, f"mkvmerge killed by signal {-r.returncode}"
         if r.returncode not in (0, 1):

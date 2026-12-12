@@ -81,7 +81,8 @@ Single module, imported by the tests as `merge_audio_tracks`.
   of the module with their reasoning; change values there, not inline.
 - **External tools** run through `run_tool()` / `run_json()` with `TOOL_ENV` (UTF-8 locale).
   `run_tool()` never raises on the exit code because mkvmerge uses 1 for warnings; callers
-  decide. Per-group failures are expected as `RuntimeError` (and a few others in
+  decide. The merge itself runs through `run_with_bar()`, which shows mkvmerge's progress
+  on the terminal only (not in the log). Per-group failures are expected as `RuntimeError` (and a few others in
   `process_folder()`), reported, and the run continues.
 - **Logging:** `Tee` duplicates stdout/stderr into the log opened by `open_log()`;
   `prune_logs()` keeps the newest `LOG_KEEP` per kind. `print_summary()` prints the final

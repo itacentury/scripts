@@ -80,6 +80,23 @@ def test_match_clip_rejects_unrelated_content() -> None:
     assert m.match_clip(clip, window) is None
 
 
+@pytest.mark.parametrize(
+    ("percent", "expected"),
+    [(0, "[░░░░░░░░░░]   0%"), (45, "[████░░░░░░]  45%"), (100, "[██████████] 100%")],
+)
+def test_progress_bar(percent: int, expected: str) -> None:
+    assert m.progress_bar(percent, width=10) == expected
+
+
+def test_run_with_progress_separates_progress_from_output() -> None:
+    seen: list[int] = []
+    script: str = r'printf "Progress: 10%%\rProgress: 50%%\rError: broken\n"; exit 2'
+    r: subprocess.CompletedProcess[str] = m.run_with_progress(["sh", "-c", script], seen.append)
+    assert seen == [10, 50]
+    assert r.stdout == "Error: broken\n"
+    assert r.returncode == 2
+
+
 def ffmpeg(*args: str) -> None:
     subprocess.run(["ffmpeg", "-y", "-v", "error", *args], check=True)
 
