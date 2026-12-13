@@ -58,7 +58,7 @@ import shutil
 import subprocess
 import sys
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
@@ -437,18 +437,23 @@ def best_candidate(found: list[tuple[MediaFile, AudioTrack]]) -> tuple[MediaFile
     return max(found, key=key)
 
 
-def plan_tracks(files: list[MediaFile]) -> tuple[list[OutputTrack], list[str]]:
+def plan_tracks(
+    files: list[MediaFile], rejected: Sequence[MediaFile] = ()
+) -> tuple[list[OutputTrack], list[str]]:
     """
     Picks each file's selected track for its language, plus the best audio track of every other
-    known language across files (main first).
+    known language across files (main first). The languages of rejected files are not taken.
 
     Returns the tracks, ordered by the files' own languages and then by first appearance,
     and notes on the tracks not taken.
     """
     # A file named with a language always supplies it: tags can be wrong (see detect_lang),
-    # so a track tagged with that language in another file must not replace it.
-    owners: dict[str, MediaFile] = {f.lang: f for f in files if f.lang}
-    candidates: dict[str, list[tuple[MediaFile, AudioTrack]]] = {lang: [] for lang in owners}
+    # so a track tagged with that language in another file must not replace it. If that file
+    # was rejected, such a tag is the least trustworthy, so its language is left out.
+    owners: dict[str, MediaFile] = {f.lang: f for f in [*files, *rejected] if f.lang}
+    candidates: dict[str, list[tuple[MediaFile, AudioTrack]]] = {
+        f.lang: [] for f in files if f.lang
+    }
     notes: list[str] = []
     for f in files:
         for a in f.audio:
@@ -459,10 +464,8 @@ def plan_tracks(files: list[MediaFile]) -> tuple[list[OutputTrack], list[str]]:
                 continue
             owner: MediaFile | None = owners.get(lang)
             if owner is not None and a["id"] != f.track:
-                notes.append(
-                    f"{f.path.name}: {describe_track(a)} - "
-                    f"{owner.path.name} ID {owner.track} is used"
-                )
+                used: str = f"ID {owner.track} is used" if owner in files else "was not merged"
+                notes.append(f"{f.path.name}: {describe_track(a)} - {owner.path.name} {used}")
                 continue
             candidates.setdefault(lang, []).append((f, a))
 
@@ -930,7 +933,7 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
     for f, reason in rejected:  # partly matching: still report the rest
         report.append((name, f"without {lang_name(f.lang)}", reason))
     partners: list[MediaFile] = [f for f, _ in accepted]
-    planned, notes = plan_tracks([main, *partners])
+    planned, notes = plan_tracks([main, *partners], [f for f, _ in rejected])
     for note in notes:
         print(f"  note: not taken: {note}")
     # Shown in the summary too, so they do not scroll past on a library run

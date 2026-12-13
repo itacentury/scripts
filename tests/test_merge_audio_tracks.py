@@ -469,6 +469,26 @@ def test_process_group_dry_run_extra_track(tmp_path: Path, monkeypatch: pytest.M
     assert report == [("E", "mergeable", "English + Deutsch + Français")]
 
 
+def test_process_group_rejected_language_not_from_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files: dict[str, list[str | None]] = {
+        "E - English.mkv": ["eng", "ger"],
+        "E - German.mkv": ["ger"],
+        "E - French.mkv": ["fre"],
+    }
+
+    def reject_german(main: m.MediaFile, other: m.MediaFile, tolerance: float) -> tuple[bool, str]:
+        return other.lang != "ger", "different cut"
+
+    monkeypatch.setattr(m, "compare", reject_german)
+    report: m.Report = run_group(tmp_path, monkeypatch, files, make_args())
+    assert report == [
+        ("E", "without Deutsch", "different cut"),
+        ("E", "mergeable", "English + Français"),
+    ]
+
+
 def test_process_group_skips_existing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "E.mkv").touch()
@@ -674,6 +694,14 @@ def test_plan_tracks_partner_sync() -> None:
     partner.start_delays = {1: 0.5, 2: 0.3}
     tracks, _ = m.plan_tracks([main, partner])
     assert [(t.lang, t.sync_ms) for t in tracks] == [("eng", 0), ("ger", 400), ("fre", 200)]
+
+
+def test_plan_tracks_rejected_language_not_from_tag() -> None:
+    """A rejected file's language is not filled in from a track tagged with it elsewhere."""
+    main, rejected = planned_files([audio_track(1, "eng"), audio_track(2, "ger")], [])
+    tracks, notes = m.plan_tracks([main], [rejected])
+    assert [(t.track_id, t.lang) for t in tracks] == [(1, "eng")]
+    assert notes == ["E - English.mkv: ID 2 (ger AAC 2ch) - E - German.mkv was not merged"]
 
 
 def test_merge_command_default_lang_first() -> None:
