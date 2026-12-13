@@ -430,11 +430,7 @@ def describe_track(a: AudioTrack) -> str:
 
 def best_candidate(found: list[tuple[MediaFile, AudioTrack]]) -> tuple[MediaFile, AudioTrack]:
     """Best track of one language by audio_quality; on a tie the first."""
-
-    def key(candidate: tuple[MediaFile, AudioTrack]) -> tuple[int, int]:
-        return audio_quality(candidate[1])
-
-    return max(found, key=key)
+    return max(found, key=lambda candidate: audio_quality(candidate[1]))
 
 
 def plan_tracks(
