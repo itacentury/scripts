@@ -59,9 +59,10 @@ type-checked.
   mkvtoolnix installed. mkvmerge output differs between versions (24.04 ships an older v82),
   so changes to how mkvmerge output is parsed or verified must hold on both.
 
-Tests that need the external tools carry the `needs_tools` marker and are skipped locally
-when ffmpeg/ffprobe/mkvmerge are missing — a green local run can therefore hide failures CI
-will report. The integration tests build short synthetic media with ffmpeg (`FPS`, `LENGTH`
+Tests that need the external tools are decorated with `needs_tools` (a `skipif` alias, not a
+registered marker, so `pytest -m` cannot select them) and are skipped locally when
+ffmpeg/ffprobe/mkvmerge are missing — a green local run can therefore hide failures CI will
+report. The integration tests build short synthetic media with ffmpeg (`FPS`, `LENGTH`
 at the top of the test module).
 
 ## Architecture — `merge_audio_tracks.py`
@@ -82,8 +83,8 @@ Single module, imported by the tests as `merge_audio_tracks`.
 - **External tools** run through `run_tool()` / `run_json()` with `TOOL_ENV` (UTF-8 locale).
   `run_tool()` never raises on the exit code because mkvmerge uses 1 for warnings; callers
   decide. The merge itself runs through `run_with_bar()`, which shows mkvmerge's progress
-  on the terminal only (not in the log). Per-group failures are expected as `RuntimeError` (and a few others in
-  `process_folder()`), reported, and the run continues.
+  on the terminal only (not in the log). Per-group failures are expected as `RuntimeError`
+  (and a few others in `process_folder()`), reported, and the run continues.
 - **Logging:** `Tee` duplicates stdout/stderr into the log opened by `open_log()`;
   `prune_logs()` keeps the newest `LOG_KEEP` per kind. `print_summary()` prints the final
   status table from the collected `Report`.
