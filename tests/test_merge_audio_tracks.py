@@ -105,9 +105,10 @@ def test_match_clip_rejects_unrelated_content() -> None:
 )
 def test_judge_offsets_unclear_small_offset(offsets: list[float]) -> None:
     """Disagreeing points around 1-2 frames: not corrected, but flagged."""
-    ok, offset, info = m.judge_offsets(offsets, 0.04, "5/5 points")
+    points: str = f"{len(offsets)}/5 points"
+    ok, offset, info = m.judge_offsets(offsets, 0.04, points)
     assert (ok, offset) == (True, None)
-    assert info.startswith("⚠ offset unclear (5/5 points, ")
+    assert info.startswith(f"⚠ offset unclear ({points}, ")
     assert info.endswith("- not corrected")
 
 
