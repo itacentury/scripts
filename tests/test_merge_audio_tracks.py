@@ -88,6 +88,19 @@ def test_judge_offsets_even_split_is_in_sync() -> None:
     assert m.judge_offsets(offsets, 0.04, "4/5 points") == (True, 0.0, "in sync (4/5 points)")
 
 
+def test_judge_offsets_uneven_split_is_in_sync() -> None:
+    """3 of 5 points at 2 frames, 2 at 1 frame: a median of 2 frames is still jitter."""
+    offsets: list[float] = [0.04, 0.04, 0.08, 0.08, 0.08]
+    assert m.judge_offsets(offsets, 0.04, "5/5 points") == (True, 0.0, "in sync (5/5 points)")
+
+
+def test_judge_offsets_corrects_large_disagreeing_offset() -> None:
+    ok, offset, info = m.judge_offsets([0.12, 0.12, 0.08], 0.04, "3/5 points")
+    assert ok
+    assert offset == pytest.approx(0.12)
+    assert info.endswith("→ corrected")
+
+
 def test_judge_offsets_corrects_agreeing_points() -> None:
     ok, offset, info = m.judge_offsets([0.08] * 4, 0.04, "4/5 points")
     assert ok

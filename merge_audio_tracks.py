@@ -592,12 +592,13 @@ def judge_offsets(
                 "- probably a different cut"
             ),
         )
-    # Disagreeing points mean a sub-frame offset at most; agreeing ones are corrected.
-    # With an even number of points split between 1 and 2 frames the median is exactly 1.5
-    # frames (plus float error), so the cutoff is inclusive and rounded.
+    # Points that disagree by a frame (timestamp jitter, e.g. H.264 in AVI) can put the median
+    # up to 2 frames away from a true offset of 0, so a median below 2.5 frames is no reliable
+    # correction then; agreeing points are corrected. The median of an even split is a half
+    # frame (plus float error), so it is rounded.
     spread: float = max(offsets) - min(offsets)
     in_frames: float = round(abs(median) / frame, 6)
-    if in_frames < 0.5 or (in_frames <= 1.5 and spread > frame / 2):
+    if in_frames < 0.5 or (in_frames < 2.5 and spread > frame / 2):
         return True, 0.0, f"in sync ({points})"
     return True, median, f"offset {median:+.3f} s ({points}) → corrected"
 
