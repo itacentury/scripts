@@ -82,6 +82,7 @@ FRAME_SIZE: tuple[int, int] = (32, 18)
 
 # Audio quality tie-breaker after the channel count: substring of mkvmerge's codec name
 # (lowercase) -> rank; first match wins, so "e-ac-3" must come before "ac-3".
+# Channels rank first on purpose: 5.1 AAC beats 2.0 FLAC or TrueHD.
 CODEC_RANKS: tuple[tuple[str, int], ...] = (
     ("truehd", 3), ("master audio", 3), ("dts-hd ma", 3), ("flac", 3), ("pcm", 3), ("alac", 3),
     ("e-ac-3", 2), ("dts", 2),
