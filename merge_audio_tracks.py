@@ -711,6 +711,7 @@ def merge_command(
     main: MediaFile, tracks: list[OutputTrack], part: Path, default_lang: str
 ) -> tuple[list[str], list[OutputTrack]]:
     """mkvmerge command writing main's video and tracks to part; also the tracks in result order."""
+    # Inputs follow the tracks: a file can supply several, and main comes first for its video.
     inputs: list[MediaFile] = [main]
     for t in tracks:
         if t.file not in inputs:
