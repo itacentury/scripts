@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from collections.abc import Callable
 from fractions import Fraction
 from pathlib import Path
 
@@ -277,6 +278,276 @@ def test_alac_partner_start_within_one_frame(tmp_path: Path) -> None:
     assert (out / "M.mkv").exists(), r.stdout + r.stderr
     _, _, english = stream_starts(out / "M.mkv")
     assert m.START_TOLERANCE < english <= 0.093  # only the one-frame allowance accepts it
+
+
+# Tests below need no external tools: MediaFile is replaced by fakes.
+
+
+def fake_media(
+    path: Path,
+    audio_langs: list[str | None],
+    width: int = 320,
+    fps: Fraction = Fraction(FPS),
+    duration: float = 100.0,
+) -> m.MediaFile:
+    """A MediaFile with the given properties, without running ffprobe or mkvmerge."""
+    f: m.MediaFile = object.__new__(m.MediaFile)
+    f.path = path
+    f.base, f.suffix_lang = m.split_name(path.stem)
+    f.lang = None
+    f.track = None
+    f.warnings = []
+    f.delay_error = None
+    f.sync_ms = 0
+    f.start_delays = {}
+    f.seek_shift = 0.0
+    f.duration = duration
+    f.width = width
+    f.height = width * 9 // 16
+    f.fps = fps
+    f.rates = [fps]
+    f.video_ids = [0]
+    f.audio = [
+        {"id": i + 1, "codec": "AAC", "channels": 2, "lang": lang}
+        for i, lang in enumerate(audio_langs)
+    ]
+    return f
+
+
+def make_args(dry_run: bool = True, overwrite: bool = False) -> m.Args:
+    args: m.Args = m.Args()
+    args.folder = ""
+    args.output = None
+    args.recursive = False
+    args.no_suffix_lang = None
+    args.default_lang = "ger"
+    args.tolerance = 1.0
+    args.no_frame_check = True
+    args.dry_run = dry_run
+    args.overwrite = overwrite
+    args.log_file = ""
+    return args
+
+
+def test_process_folder_groups_and_hints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    names: list[str] = [
+        "A - German.mkv", "A - English.mp4", "B - German.mkv", "C - en.mkv",
+        "Show - S01E01 - Pilot.mkv", "notes.txt",
+    ]  # fmt: skip
+    for name in names:
+        (tmp_path / name).touch()
+    calls: list[tuple[str, list[str], Path]] = []
+
+    def record(
+        name: str, group_paths: list[Path], target: Path, args: m.Args, report: m.Report
+    ) -> None:
+        calls.append((name, [p.name for p in group_paths], target))
+
+    monkeypatch.setattr(m, "process_group", record)
+    report: m.Report = []
+    out: Path = tmp_path / "out"
+    m.process_folder(tmp_path, out, make_args(), report)
+    folder: str = tmp_path.name
+    assert calls == [(f"{folder}/A", ["A - English.mp4", "A - German.mkv"], out / "A.mkv")]
+    assert report == [
+        (f"{folder}/B", "no partner", "no other language version found"),
+        (f"{folder}/C - en", "no partner", "2-letter suffixes are not read as languages"),
+    ]
+    assert "Pilot" not in capsys.readouterr().out
+
+
+def run_group(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    files: dict[str, list[str | None]],
+    args: m.Args,
+) -> m.Report:
+    """Runs process_group on fake files (name -> audio track languages), the first the largest."""
+    fakes: dict[Path, m.MediaFile] = {}
+    for i, (name, audio_langs) in enumerate(files.items()):
+        path: Path = tmp_path / name
+        path.write_bytes(b"x")
+        fakes[path] = fake_media(path, audio_langs, width=640 if i == 0 else 320)
+    monkeypatch.setattr(m, "MediaFile", fakes.__getitem__)
+    report: m.Report = []
+    m.process_group("E", list(fakes), tmp_path / "out" / "E.mkv", args, report)
+    return report
+
+
+PAIR: dict[str, list[str | None]] = {"E - German.mkv": ["ger"], "E - English.mkv": ["eng"]}
+
+
+def test_process_group_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    report: m.Report = run_group(tmp_path, monkeypatch, PAIR, make_args())
+    assert report == [("E", "mergeable", "Deutsch + English")]
+    assert not (tmp_path / "out").exists()
+
+
+def test_process_group_skips_existing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "E.mkv").touch()
+    report: m.Report = run_group(tmp_path, monkeypatch, PAIR, make_args())
+    assert report == [("E", "exists", str(tmp_path / "out" / "E.mkv"))]
+
+
+def test_process_group_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "E.mkv").touch()
+    report: m.Report = run_group(tmp_path, monkeypatch, PAIR, make_args(overwrite=True))
+    assert report == [("E", "mergeable", "Deutsch + English")]
+    assert "would overwrite" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("files", "reason"),
+    [
+        ({"E - German.mkv": ["ger"], "E - Deutsch.mkv": ["ger"]}, "duplicate language (ger, ger)"),
+        (
+            {"E - German.mkv": ["ger"], "E - English.mkv": ["fre", "jpn"]},
+            "audio track in 'E - English.mkv' is ambiguous",
+        ),
+        (
+            {"E - German.mkv": ["ger"], "E - English.mkv": []},
+            "no audio track in 'E - English.mkv'",
+        ),
+    ],
+)
+def test_process_group_skips(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    files: dict[str, list[str | None]],
+    reason: str,
+) -> None:
+    assert run_group(tmp_path, monkeypatch, files, make_args()) == [("E", "skipped", reason)]
+
+
+@pytest.mark.parametrize(
+    ("fps", "duration", "tolerance", "ok", "text"),
+    [
+        (Fraction(FPS), 100.5, 1.0, True, "duration difference +0.50 s"),
+        (Fraction(FPS), 101.5, 1.0, False, "duration differs by +1.5 s"),
+        (Fraction(FPS), 100.0, 0.0, True, "duration difference +0.00 s"),
+        (Fraction(24), 100.0, 1.0, False, "frame rate 24 instead of 25"),
+        # PAL: 24 fps sped up to 25 fps runs 24/25 as long
+        (Fraction(24), 104.1667, 1.0, False, "25 - probably PAL speedup"),
+    ],
+)
+def test_compare(fps: Fraction, duration: float, tolerance: float, ok: bool, text: str) -> None:
+    main: m.MediaFile = fake_media(Path("M - German.mkv"), ["ger"])
+    other: m.MediaFile = fake_media(Path("M - English.mkv"), ["eng"], fps=fps, duration=duration)
+    result_ok, info = m.compare(main, other, tolerance)
+    assert result_ok == ok
+    assert text in info
+    assert ("PAL" in info) == ("PAL" in text)
+
+
+@pytest.mark.parametrize(
+    ("sync_ms", "start", "expected"),
+    [
+        (0, 0.02, None),
+        (0, 0.3, "English starts at 0.300 s, expected 0.000 s"),
+        (200, 0.2, None),
+        (-100, 0.08, None),  # a negative sync may start up to one packet late
+        (-100, 0.12, "English starts at 0.120 s, expected 0.000 s"),
+    ],
+)
+def test_check_starts(
+    monkeypatch: pytest.MonkeyPatch, sync_ms: int, start: float, expected: str | None
+) -> None:
+    main: m.MediaFile = fake_media(Path("M - German.mkv"), ["ger"])
+    partner: m.MediaFile = fake_media(Path("M - English.mp4"), ["eng"])
+    partner.lang = "eng"
+    partner.track = 1
+    partner.sync_ms = sync_ms
+    partner.start_delays = {1: 0.0}
+    streams: list[dict[str, str]] = [
+        {"codec_type": "video", "start_time": "0.000"},
+        {"codec_type": "audio", "start_time": "0.000"},
+        {"codec_type": "audio", "start_time": f"{start:.3f}"},
+    ]
+    monkeypatch.setattr(m, "run_json", lambda cmd: {"streams": streams})
+    monkeypatch.setattr(m, "first_packet_duration", lambda path, index: 0.093)
+    assert m.check_starts(Path("result.mkv"), [(0, main), (1, partner)]) == expected
+
+
+def test_prune_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(m, "LOG_KEEP", 2)
+    real: list[str] = [f"merge_audio_tracks_2026-01-0{day}_10-00-00_1.log" for day in range(1, 5)]
+    dry: list[str] = [
+        f"merge_audio_tracks_2026-01-0{day}_10-00-00_1_dry-run.log" for day in range(1, 4)
+    ]
+    for name in [*real, *dry, "other.log"]:
+        (tmp_path / name).touch()
+    m.prune_logs(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        [*real[-2:], *dry[-2:], "other.log"]
+    )
+
+
+def test_open_log_disabled() -> None:
+    args: m.Args = make_args()
+    assert m.open_log(args) == (None, None)
+
+
+def test_open_log_explicit_path(tmp_path: Path) -> None:
+    args: m.Args = make_args()
+    args.log_file = str(tmp_path / "sub" / "run.log")
+    log, path = m.open_log(args)
+    assert log is not None
+    log.close()
+    assert path == tmp_path / "sub" / "run.log"
+    assert path.exists()
+
+
+def test_open_log_unwritable_explicit_path_exits(tmp_path: Path) -> None:
+    (tmp_path / "file").touch()
+    args: m.Args = make_args()
+    args.log_file = str(tmp_path / "file" / "run.log")
+    with pytest.raises(SystemExit, match="cannot write log file"):
+        m.open_log(args)
+
+
+def test_open_log_unwritable_default_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(m, "__file__", str(tmp_path / "merge_audio_tracks.py"))
+    (tmp_path / "logs").touch()  # a file where the log folder should be
+    args: m.Args = make_args()
+    args.log_file = None
+    assert m.open_log(args) == (None, None)
+    assert "continuing without a log" in capsys.readouterr().err
+
+
+def raising(error: BaseException | None) -> Callable[[m.Args], None]:
+    def run(args: m.Args) -> None:
+        if error is not None:
+            raise error
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (None, 0),
+        (SystemExit("Folder not found: x"), 1),
+        (SystemExit(3), 3),
+        (KeyboardInterrupt(), 130),
+        (ValueError("unexpected"), 1),
+    ],
+)
+def test_main_exit_status(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException | None, status: int
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["merge_audio_tracks.py", "folder", "--no-log"])
+    monkeypatch.setattr(m, "run", raising(error))
+    with pytest.raises(SystemExit) as exit_info:
+        m.main()
+    assert exit_info.value.code == status
 
 
 def test_script_dependencies_match_pyproject() -> None:
