@@ -954,12 +954,14 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
     error: str | None
     merge_warnings: list[str]
     error, merge_warnings = merge(main, planned, target, args.default_lang, args.tolerance)
+    # They may explain a failed sanity check, e.g. a timestamp gap and the duration
+    mkvmerge_notes: list[str] = [f"mkvmerge: {w}" for w in merge_warnings]
     if error:
         print(f"  ✗ {error}")
-        report.append((name, "error", error))
+        report.append((name, "error", "; ".join([error, *mkvmerge_notes])))
         return
     print(f"  ✓ done: {target}")
-    warnings += [f"mkvmerge: {w}" for w in merge_warnings]
+    warnings += mkvmerge_notes
     report.append(report_entry(name, "merged", labels, warnings))
 
 

@@ -489,6 +489,19 @@ def test_process_group_rejected_language_not_from_tag(
     ]
 
 
+def test_process_group_merge_error_keeps_warnings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing_merge(*_: object) -> tuple[str | None, list[str]]:
+        return "sanity check failed (2 audio tracks, 90.0 s)", ["timestamp gap"]
+
+    monkeypatch.setattr(m, "merge", failing_merge)
+    report: m.Report = run_group(tmp_path, monkeypatch, PAIR, make_args(dry_run=False))
+    assert report == [
+        ("E", "error", "sanity check failed (2 audio tracks, 90.0 s); mkvmerge: timestamp gap")
+    ]
+
+
 def test_process_group_skips_existing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "E.mkv").touch()
