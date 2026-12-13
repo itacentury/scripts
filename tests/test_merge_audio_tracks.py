@@ -147,6 +147,18 @@ def test_print_mkvmerge_warnings(capsys: pytest.CaptureFixture[str]) -> None:
     assert capsys.readouterr().out == "  ⚠ mkvmerge: 'E.mkv' track 1: A timestamp gap was found.\n"
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_remove_stale_part(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], dry_run: bool
+) -> None:
+    target: Path = tmp_path / "S01E01.mkv"
+    part: Path = tmp_path / "S01E01.mkv.part"
+    part.touch()
+    m.remove_stale_part(target, dry_run)
+    assert part.exists() == dry_run
+    assert "stale partial file" in capsys.readouterr().out
+
+
 def ffmpeg(*args: str) -> None:
     subprocess.run(["ffmpeg", "-y", "-v", "error", *args], check=True)
 

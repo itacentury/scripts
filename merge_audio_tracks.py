@@ -21,7 +21,8 @@ Steps for each episode/movie:
      static, differently cropped) are skipped; if too few remain, only a warning is printed.
   4. Video from the file with the highest resolution, audio tracks of the other files added
      (MP4/MOV audio that starts after its video keeps that delay)
-The original files are never modified.
+The original files are never modified. A partial result (<name>.mkv.part) left behind by a
+killed run (SIGTERM, power loss) is removed when the next run reaches its episode/movie.
 
 Requires: uv (runs this script and fetches Python >= 3.11 and numpy itself; not in apt, see
           https://docs.astral.sh/uv/), ffmpeg/ffprobe, mkvmerge (mkvtoolnix).
@@ -542,6 +543,27 @@ def check_starts(part: Path, ordered: list[tuple[int, MediaFile]]) -> str | None
     return None
 
 
+def part_path(target: Path) -> Path:
+    """The file mkvmerge writes before it is verified and renamed to target."""
+    return target.with_name(target.name + ".part")
+
+
+def remove_stale_part(target: Path, dry_run: bool) -> None:
+    """Removes target's .part file left by a killed run; a dry run only reports it."""
+    part: Path = part_path(target)
+    if not part.exists():
+        return
+    if dry_run:
+        print(f"  note: stale partial file from an interrupted run: {part.name}")
+        return
+    try:
+        part.unlink()
+    except OSError as e:
+        print(f"  ⚠ cannot remove stale partial file {part.name}: {e}")
+        return
+    print(f"  note: removed stale partial file from an interrupted run: {part.name}")
+
+
 def print_mkvmerge_warnings(output: str) -> None:
     """Shows the warnings in mkvmerge's output (exit code 1), e.g. timestamp gaps in a track."""
     # Worth knowing when spot-checking the results; the output is English via TOOL_ENV.
@@ -556,7 +578,7 @@ def merge(
     files: list[MediaFile] = [main, *partners]
     langs: list[str | None] = [f.lang for f in files]
     has_default: bool = default_lang in langs
-    part: Path = target.with_name(target.name + ".part")
+    part: Path = part_path(target)
     cmd: list[str] = ["mkvmerge", "-o", str(part)]
     for i, f in enumerate(files):
         t: int | None = f.track
@@ -588,7 +610,8 @@ def merge(
     cmd += ["--track-order", ",".join(order)]
 
     # The finally also removes the .part file on exceptions and Ctrl+C; run_with_progress
-    # kills mkvmerge before re-raising.
+    # kills mkvmerge before re-raising. After SIGTERM, kill or a power loss the next run
+    # removes it (remove_stale_part).
     try:
         r: subprocess.CompletedProcess[str] = run_with_bar(cmd)
         if r.returncode < 0:
@@ -660,6 +683,7 @@ def process_folder(folder: Path, out_folder: Path, args: Args, report: Report) -
 def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per group
     name: str, group_paths: list[Path], target: Path, args: Args, report: Report
 ) -> None:
+    remove_stale_part(target, args.dry_run)
     try:
         group: list[MediaFile] = [MediaFile(p) for p in group_paths]
     except RuntimeError as e:
