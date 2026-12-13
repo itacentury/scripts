@@ -102,6 +102,8 @@ Report: TypeAlias = list[tuple[str, str, str]]
 
 
 class AudioTrack(TypedDict):
+    """An audio track as listed by mkvmerge -J."""
+
     id: int
     codec: str
     channels: int
@@ -109,6 +111,8 @@ class AudioTrack(TypedDict):
 
 
 class Args(argparse.Namespace):
+    """Typed namespace of the command line options."""
+
     folder: str
     output: str | None
     recursive: bool
@@ -147,10 +151,12 @@ def split_name(stem: str) -> tuple[str, str | None]:
 
 
 def lang_name(code: str | None) -> str:
+    """Track name for a language code ('ger' -> 'Deutsch'), '?' if unknown."""
     return TRACK_NAMES.get(code, code) if code else "?"
 
 
 def fps_text(fps: Fraction | None) -> str:
+    """Frame rate for messages ('23.976', '25'), '?' if unknown."""
     return f"{float(fps):.3f}".rstrip("0").rstrip(".") if fps else "?"
 
 
@@ -164,6 +170,7 @@ def parse_rate(text: str | None) -> Fraction | None:
 
 
 def run_tool(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    """Runs an external tool under TOOL_ENV and returns its decoded output."""
     # Callers interpret the exit code themselves (mkvmerge uses 1 for warnings).
     return subprocess.run(
         cmd, check=False, capture_output=True, env=TOOL_ENV, encoding="utf-8", errors="replace"
@@ -199,6 +206,7 @@ def run_with_progress(
 
 
 def progress_bar(percent: int, width: int = 30) -> str:
+    """Text progress bar for a percentage, clamped to 0-100."""
     clamped: int = min(max(percent, 0), 100)
     filled: int = round(width * clamped / 100)
     return f"[{'█' * filled}{'░' * (width - filled)}] {clamped:3d}%"
@@ -228,6 +236,7 @@ def run_with_bar(cmd: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def run_json(cmd: list[str]) -> dict[str, Any]:
+    """Runs a tool that prints JSON (ffprobe, mkvmerge -J) and parses its output."""
     r: subprocess.CompletedProcess[str] = run_tool(cmd)
     if r.returncode not in (0, 1) or not r.stdout.strip():
         raise RuntimeError(r.stderr.strip() or r.stdout.strip() or "no output")
@@ -239,6 +248,8 @@ def run_json(cmd: list[str]) -> dict[str, Any]:
 
 
 class MediaFile:
+    """One video file with its language, tracks and video properties."""
+
     path: Path
     base: str
     suffix_lang: str | None
@@ -258,6 +269,7 @@ class MediaFile:
     audio: list[AudioTrack]
 
     def __init__(self, path: Path) -> None:
+        """Analyses path with ffprobe and mkvmerge -J; raises RuntimeError if that fails."""
         self.path = path
         self.base, self.suffix_lang = split_name(path.stem)
         self.lang = None
@@ -333,9 +345,11 @@ class MediaFile:
 
     @property
     def pixels(self) -> int:
+        """Video resolution as the number of pixels."""
         return self.width * self.height
 
     def detect_lang(self, no_suffix_lang: str | None) -> str | None:
+        """Sets and returns the file's language: suffix, --no-suffix-lang or the tags."""
         # An explicit --no-suffix-lang beats the tags: it is passed because tags are wrong.
         if self.suffix_lang:
             self.lang = self.suffix_lang
@@ -367,6 +381,7 @@ class MediaFile:
 
 
 def compare(main: MediaFile, other: MediaFile, tolerance: float) -> tuple[bool, str]:
+    """Checks that other matches main in frame rate and duration; returns (ok, reason)."""
     if not main.fps or not other.fps:
         return False, "frame rate not readable"
     if not any(abs(float(a) - float(b)) <= 0.01 for a in main.rates for b in other.rates):
@@ -500,10 +515,12 @@ def judge_offsets(
 
 
 def track_label(f: MediaFile) -> str:
+    """Audio track description for messages ('English -40 ms')."""
     return lang_name(f.lang) + (f" {f.sync_ms:+d} ms" if f.sync_ms else "")
 
 
 def first_packet_duration(path: Path, audio_index: int) -> float:
+    """Duration of the first packet of the file's audio stream audio_index."""
     packets: list[dict[str, Any]] = run_json(
         ["ffprobe", "-v", "error", "-of", "json", "-select_streams", f"a:{audio_index}",
          "-read_intervals", "%+#1", "-show_entries", "packet=duration_time", str(path)]
@@ -575,6 +592,7 @@ def print_mkvmerge_warnings(output: str) -> None:
 def merge(
     main: MediaFile, partners: list[MediaFile], target: Path, default_lang: str, tolerance: float
 ) -> tuple[bool, str]:
+    """Writes main's video and all files' selected audio to target and verifies the result."""
     files: list[MediaFile] = [main, *partners]
     langs: list[str | None] = [f.lang for f in files]
     has_default: bool = default_lang in langs
@@ -642,6 +660,7 @@ def merge(
 
 
 def process_folder(folder: Path, out_folder: Path, args: Args, report: Report) -> None:
+    """Groups the folder's video files by base name and merges each group."""
     try:
         paths: list[Path] = sorted(
             p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS
@@ -683,6 +702,7 @@ def process_folder(folder: Path, out_folder: Path, args: Args, report: Report) -
 def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per group
     name: str, group_paths: list[Path], target: Path, args: Args, report: Report
 ) -> None:
+    """Analyses, checks and merges one group of language versions into target."""
     remove_stale_part(target, args.dry_run)
     try:
         group: list[MediaFile] = [MediaFile(p) for p in group_paths]
@@ -776,15 +796,11 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         report.append((name, f"without {lang_name(f.lang)}", reason))
     partners: list[MediaFile] = [f for f, _ in accepted]
     # Shown in the summary too, so they do not scroll past on a library run
-    warnings: list[str] = [
-        w
-        for f in [main, *partners]
-        for w in (
-            *(f"{f.path.name}: {w}" for w in f.warnings),
-            f"{lang_name(f.lang)}: {unverified[f]}" if f in unverified else "",
-        )
-        if w
-    ]
+    warnings: list[str] = []
+    for f in [main, *partners]:
+        warnings += [f"{f.path.name}: {w}" for w in f.warnings]
+        if f in unverified:
+            warnings.append(f"{lang_name(f.lang)}: {unverified[f]}")
     suffix: str = " ⚠" if warnings else ""
     details: str = "; ".join([" + ".join(track_label(f) for f in [main, *partners]), *warnings])
 
@@ -810,19 +826,23 @@ class Tee:
         self.log = log
 
     def write(self, text: str) -> int:
+        """Writes text to the stream and the log."""
         self.stream.write(text)
         self.log.write(text)
         return len(text)
 
     def flush(self) -> None:
+        """Flushes the stream and the log."""
         self.stream.flush()
         self.log.flush()
 
     def __getattr__(self, name: str) -> Any:
+        """Everything else (isatty, encoding, ...) comes from the stream."""
         return getattr(self.stream, name)
 
 
 def timestamp() -> str:
+    """Current local time for the log's start and end lines."""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
@@ -868,6 +888,7 @@ def prune_logs(log_dir: Path) -> None:
 
 
 def parse_args() -> Args:
+    """Parses the command line."""
     ap: argparse.ArgumentParser = argparse.ArgumentParser(
         description="Merges language versions stored in separate files into one MKV."
     )
@@ -956,6 +977,7 @@ def has_own_videos(folder: Path) -> bool:
 
 
 def run(args: Args) -> None:
+    """Validates the options and processes the source folder (and subfolders with -r)."""
     for prog in ("ffprobe", "ffmpeg", "mkvmerge"):
         if not shutil.which(prog):
             sys.exit(
@@ -1000,6 +1022,7 @@ def run(args: Args) -> None:
 
 
 def print_summary(report: Report, out: Path) -> None:
+    """Prints the status of every group and where the results are."""
     print("\n" + "=" * 70 + "\nSummary")
     if not report:
         print("  No file groups with multiple language versions found.")
@@ -1014,6 +1037,7 @@ def print_summary(report: Report, out: Path) -> None:
 
 
 def main() -> None:
+    """Entry point: sets up the log, runs and exits with the run's status."""
     # Never crash on printing ✓/✗/▶ in a terminal with a non-UTF-8 locale.
     stdout: TextIO = sys.stdout
     stderr: TextIO = sys.stderr
