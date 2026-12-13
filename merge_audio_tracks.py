@@ -17,8 +17,10 @@ Steps for each episode/movie:
   2. Check whether the versions match (same frame rate, duration difference < tolerance)
   3. Frame check: small grayscale frames around several points in time are compared to measure
      the video offset of each partner. A constant offset is corrected with mkvmerge --sync,
-     a varying one means a different cut. Scenes without enough distinct content (black,
-     static, differently cropped) are skipped; if too few remain, only a warning is printed.
+     a varying one means a different cut. The search covers the duration difference, so with
+     a raised --tolerance an extra logo or intro in one version is found. Scenes without
+     enough distinct content (black, static, differently cropped) are skipped; if too few
+     remain, only a warning is printed.
      The same goes for points that disagree by a frame around an offset of 1-2 frames
      (timestamp jitter or a real offset): it is not corrected.
   4. Video from the file with the highest resolution, plus the audio track of each file's own
@@ -75,7 +77,7 @@ LOG_KEEP: int = 30  # newest default log files kept per kind, real or dry run (c
 # Frame check (see measure_offset)
 SYNC_POINTS: tuple[float, ...] = (0.15, 0.3, 0.5, 0.7, 0.85)  # fractions of the duration
 SYNC_CLIP: float = 3.0  # seconds of the main video compared per point
-SYNC_SEARCH: float = 3.0  # seconds searched before and after in the partner
+SYNC_SEARCH: float = 3.0  # seconds searched in the partner beyond 0 … the duration difference
 SYNC_MIN_CORR: float = 0.8  # the best match must correlate at least this well
 SYNC_MIN_MARGIN: float = 0.005  # and beat shifts > 2 frames away by this much (not static)
 SYNC_MIN_POINTS: int = 2  # usable points needed to trust the result
@@ -572,7 +574,11 @@ def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | Non
     """
     fps: Fraction = main.fps or Fraction(25)
     frame: float = 1 / float(fps)
-    n_search: int = round(SYNC_SEARCH * fps)
+    # Extra content (a logo, an intro, longer credits) at the start, in the middle or at the end
+    # puts the true offset between 0 and the duration difference, so search all of that range.
+    diff: float = other.duration - main.duration
+    n_before: int = round((SYNC_SEARCH + max(-diff, 0)) * fps)
+    after: float = SYNC_SEARCH + max(diff, 0)
     offsets: list[float] = []
     errors: list[str] = []
     for p in SYNC_POINTS:
@@ -584,10 +590,10 @@ def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | Non
         t: float = (i - 0.25) * frame
         # Near the file start, start is a quarter frame below 0. ffmpeg accepts that, and
         # clamping it to 0 would move the window off main's frame grid.
-        start: float = t - min(n_search, i) * frame
+        start: float = t - min(n_before, i) * frame
         try:
             clip: Frames = read_frames(main, t, SYNC_CLIP, fps)
-            window: Frames = read_frames(other, start, t - start + SYNC_CLIP + SYNC_SEARCH, fps)
+            window: Frames = read_frames(other, start, t - start + SYNC_CLIP + after, fps)
         except RuntimeError as e:  # one bad spot is treated like an unusable scene
             errors.append(str(e))
             continue

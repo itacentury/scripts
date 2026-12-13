@@ -216,24 +216,26 @@ def ffmpeg(*args: str) -> None:
     subprocess.run(["ffmpeg", "-y", "-v", "error", *args], check=True)
 
 
-def make_video(
+def make_video(  # noqa: PLR0913 - independent knobs of one synthetic test video
     path: Path,
+    *,
     size: str = "320x180",
     skip_frames: int = 0,
     fps: str = str(FPS),
     audio_lead: float = 0.0,
+    length: float = LENGTH,
 ) -> None:
     """
     testsrc2 with a tone; skip_frames drops the first frames, so the content comes earlier.
     audio_lead starts the audio that much before the video (like AAC priming): ffmpeg then
-    moves the video's start after the container's start.
+    moves the video's start after the container's start. length is the duration in seconds.
     """
     ffmpeg(
         "-f", "lavfi", "-i", f"testsrc2=size=320x180:rate={fps}:duration={LENGTH + 1}",
         "-itsoffset", f"{-audio_lead}", "-f", "lavfi", "-i", f"sine=duration={LENGTH}",
         "-map", "0", "-map", "1",
         "-vf", f"select=gte(n\\,{skip_frames}),setpts=N/({fps})/TB,scale={size}",
-        "-t", str(LENGTH), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path),
+        "-t", str(length), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path),
     )  # fmt: skip
 
 
@@ -260,6 +262,20 @@ def test_measure_offset_sign(tmp_path: Path, fps: str, partner_ext: str) -> None
     ok, offset, info = m.measure_offset(m.MediaFile(main_path), m.MediaFile(other_path))
     assert ok, info
     assert offset == pytest.approx(-5 / float(Fraction(fps)), abs=1e-6)
+
+
+@needs_tools
+def test_measure_offset_finds_offset_beyond_search(tmp_path: Path) -> None:
+    """An extra intro longer than SYNC_SEARCH is found through the duration difference."""
+    main_path: Path = tmp_path / "M - Deutsch.mkv"
+    other_path: Path = tmp_path / "M - English.mkv"
+    extra: int = 4
+    assert extra > m.SYNC_SEARCH
+    make_video(main_path, skip_frames=extra * FPS, length=LENGTH - extra)
+    make_video(other_path)  # shows every frame 4 s later and is 4 s longer
+    ok, offset, info = m.measure_offset(m.MediaFile(main_path), m.MediaFile(other_path))
+    assert ok, info
+    assert offset == pytest.approx(extra, abs=1e-6), info
 
 
 @needs_tools
