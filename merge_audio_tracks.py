@@ -613,7 +613,7 @@ def judge_offsets(
             False,
             None,
             (
-                f"offset varies ({min(offsets):+.2f} s … {max(offsets):+.2f} s) "
+                f"offset varies ({min(offsets):+.3f} s … {max(offsets):+.3f} s) "
                 "- probably a different cut"
             ),
         )
@@ -631,7 +631,7 @@ def judge_offsets(
             True,
             None,
             (
-                f"⚠ offset unclear ({points}, {min(offsets):+.2f} s … {max(offsets):+.2f} s) "
+                f"⚠ offset unclear ({points}, {min(offsets):+.3f} s … {max(offsets):+.3f} s) "
                 "- not corrected"
             ),
         )
