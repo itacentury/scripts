@@ -154,7 +154,11 @@ def normalize_lang(text: str | None) -> str | None:
 
 
 def lang_tag(properties: dict[str, Any]) -> str | None:
-    """Raw language tag of a track for display: ISO 639-2 if set, else BCP 47; 'und' -> None."""
+    """
+    Raw language tag of a track for display: ISO 639-2 if set, else BCP 47; 'und' -> None.
+    The reverse of MediaFile's lookup order on purpose: the tag is only shown when neither
+    normalizes, and then the ISO 639-2 code matches the codes the other messages use.
+    """
     for key in ("language", "language_ietf"):
         value: str = str(properties.get(key) or "").strip().lower()
         if value and value != "und":
