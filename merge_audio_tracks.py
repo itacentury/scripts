@@ -843,7 +843,7 @@ def parse_args() -> Args:
         "-o",
         "--output",
         help="output folder (default: ~/emby_merged/<parent name>/<folder name>, "
-        "with -r on a folder with video subfolders ~/emby_merged/<folder name>)",
+        "with -r on a folder without videos of its own ~/emby_merged/<folder name>)",
     )
     ap.add_argument(
         "-r", "--recursive", action="store_true", help="include subfolders (e.g. all seasons)"
@@ -903,6 +903,25 @@ def require_folder(path: Path) -> None:
         sys.exit(f"Folder not found: {path}")
 
 
+def default_output(source: Path, recursive: bool) -> Path:
+    """The output folder used without -o: ~/emby_merged/[<parent name>/]<folder name>."""
+    # The parent keeps e.g. two shows' "Season 01" folders apart. A folder without videos of its
+    # own, run with -r, is a show folder: its season subfolders do that. A season with an
+    # Extras subfolder still has videos of its own and keeps its show's name.
+    out: Path = Path.home() / "emby_merged"
+    if not recursive or has_own_videos(source):
+        out /= source.parent.name
+    return out / source.name
+
+
+def has_own_videos(folder: Path) -> bool:
+    """Whether folder directly contains video files; True if it cannot be read (safe default)."""
+    try:
+        return any(p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS for p in folder.iterdir())
+    except OSError:
+        return True
+
+
 def run(args: Args) -> None:
     for prog in ("ffprobe", "ffmpeg", "mkvmerge"):
         if not shutil.which(prog):
@@ -921,19 +940,9 @@ def run(args: Args) -> None:
 
     source: Path = Path(args.folder).expanduser().resolve()
     require_folder(source)
-    # The parent keeps e.g. two shows' "Season 01" folders apart. When -r descends into
-    # subfolders with videos (a show folder), they do that, so a season ends up at
-    # <show>/<season> either way. Only needed for the default, so -o skips the scan.
-    has_video_subfolders: bool = (
-        not args.output
-        and args.recursive
-        and any(p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS for p in source.glob("*/**/*"))
-    )
-    default_out: Path = Path.home() / "emby_merged"
-    if not has_video_subfolders:
-        default_out /= source.parent.name
+    # Only needed for the default, so -o skips the scan.
     out: Path = (
-        Path(args.output).expanduser() if args.output else default_out / source.name
+        Path(args.output).expanduser() if args.output else default_output(source, args.recursive)
     ).resolve()
     # Output names (<base>.mkv) can equal unsuffixed inputs; --overwrite would replace them.
     # samefile also catches other spellings (case-insensitive mounts, bind mounts).

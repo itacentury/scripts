@@ -100,6 +100,27 @@ def test_judge_offsets_rejects_varying_offset() -> None:
 
 
 @pytest.mark.parametrize(
+    ("folder", "recursive", "expected"),
+    [
+        ("Show A", True, "Show A"),  # a show folder: its seasons keep the show's name
+        # A season with extras: still <show>/<season>, or two shows' seasons collide
+        ("Show A/Season 01", True, "Show A/Season 01"),
+        ("Show A/Season 01", False, "Show A/Season 01"),
+    ],
+)
+def test_default_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str, recursive: bool, expected: str
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    extras: Path = tmp_path / "Show A" / "Season 01" / "Extras"
+    extras.mkdir(parents=True)
+    (extras.parent / "S01E01.mkv").touch()
+    (extras / "Making of.mkv").touch()
+    result: Path = m.default_output(tmp_path / folder, recursive)
+    assert result == tmp_path / "home" / "emby_merged" / expected
+
+
+@pytest.mark.parametrize(
     ("percent", "expected"),
     [(0, "[░░░░░░░░░░]   0%"), (45, "[████░░░░░░]  45%"), (100, "[██████████] 100%")],
 )
