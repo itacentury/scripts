@@ -7,6 +7,7 @@ import tomllib
 from collections.abc import Callable
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -550,7 +551,7 @@ def test_main_exit_status(
     assert exit_info.value.code == status
 
 
-def test_script_dependencies_match_pyproject() -> None:
+def test_script_header_matches_pyproject() -> None:
     """The PEP 723 header keeps the script standalone; it must not drift from pyproject."""
     block: re.Match[str] | None = re.search(
         r"^# /// script\n(.*?)^# ///$", SCRIPT.read_text(), re.MULTILINE | re.DOTALL
@@ -560,5 +561,7 @@ def test_script_dependencies_match_pyproject() -> None:
         line.removeprefix("# ").removeprefix("#") for line in block[1].splitlines(True)
     )
     pyproject: Path = SCRIPT.parent / "pyproject.toml"
-    project: dict[str, list[str]] = tomllib.loads(pyproject.read_text())["project"]
-    assert tomllib.loads(header)["dependencies"] == project["dependencies"]
+    project: dict[str, Any] = tomllib.loads(pyproject.read_text())["project"]
+    script: dict[str, Any] = tomllib.loads(header)
+    assert script["dependencies"] == project["dependencies"]
+    assert script["requires-python"] == project["requires-python"]
