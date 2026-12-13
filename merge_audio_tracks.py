@@ -468,7 +468,16 @@ def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | Non
     points: str = f"{len(offsets)}/{len(SYNC_POINTS)} points"
     if len(offsets) < SYNC_MIN_POINTS:
         return True, None, f"⚠ sync not verifiable ({points} usable{failed})"
-    points += failed
+    return judge_offsets(offsets, frame, points + failed)
+
+
+def judge_offsets(
+    offsets: list[float], frame: float, points: str
+) -> tuple[bool, float | None, str]:
+    """
+    Turns the offsets measured at the usable points into measure_offset's result.
+    points describes them for the message.
+    """
     median: float = float(np.median(offsets))
     if max(abs(o - median) for o in offsets) > 1.5 * frame:
         return (
@@ -480,8 +489,11 @@ def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | Non
             ),
         )
     # Disagreeing points mean a sub-frame offset at most; agreeing ones are corrected.
+    # With an even number of points split between 1 and 2 frames the median is exactly 1.5
+    # frames (plus float error), so the cutoff is inclusive and rounded.
     spread: float = max(offsets) - min(offsets)
-    if abs(median) < frame / 2 or (abs(median) < 1.5 * frame and spread > frame / 2):
+    in_frames: float = round(abs(median) / frame, 6)
+    if in_frames < 0.5 or (in_frames <= 1.5 and spread > frame / 2):
         return True, 0.0, f"in sync ({points})"
     return True, median, f"offset {median:+.3f} s ({points}) → corrected"
 

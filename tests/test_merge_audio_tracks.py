@@ -80,6 +80,25 @@ def test_match_clip_rejects_unrelated_content() -> None:
     assert m.match_clip(clip, window) is None
 
 
+def test_judge_offsets_even_split_is_in_sync() -> None:
+    """4 points split between 1 and 2 frames: the median 1.5 frames is no correction."""
+    offsets: list[float] = [0.08, 0.04, 0.04, 0.08 + 2e-16]
+    assert m.judge_offsets(offsets, 0.04, "4/5 points") == (True, 0.0, "in sync (4/5 points)")
+
+
+def test_judge_offsets_corrects_agreeing_points() -> None:
+    ok, offset, info = m.judge_offsets([0.08] * 4, 0.04, "4/5 points")
+    assert ok
+    assert offset == pytest.approx(0.08)
+    assert info.endswith("→ corrected")
+
+
+def test_judge_offsets_rejects_varying_offset() -> None:
+    ok, offset, info = m.judge_offsets([0.0, 0.0, 0.5], 0.04, "3/5 points")
+    assert (ok, offset) == (False, None)
+    assert info.startswith("offset varies")
+
+
 @pytest.mark.parametrize(
     ("percent", "expected"),
     [(0, "[░░░░░░░░░░]   0%"), (45, "[████░░░░░░]  45%"), (100, "[██████████] 100%")],
