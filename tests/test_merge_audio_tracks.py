@@ -432,7 +432,7 @@ PAIR: dict[str, list[str | None]] = {"E - German.mkv": ["ger"], "E - English.mkv
 
 def test_process_group_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     report: m.Report = run_group(tmp_path, monkeypatch, PAIR, make_args())
-    assert report == [("E", "mergeable", "Deutsch + English")]
+    assert report == [("E", "mergeable", "English + Deutsch")]
     assert not (tmp_path / "out").exists()
 
 
@@ -442,7 +442,7 @@ def test_process_group_dry_run_extra_track(tmp_path: Path, monkeypatch: pytest.M
         "E - English.mkv": ["eng"],
     }
     report: m.Report = run_group(tmp_path, monkeypatch, files, make_args())
-    assert report == [("E", "mergeable", "Deutsch + English + Français")]
+    assert report == [("E", "mergeable", "English + Deutsch + Français")]
 
 
 def test_process_group_skips_existing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -458,7 +458,7 @@ def test_process_group_overwrite(
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "E.mkv").touch()
     report: m.Report = run_group(tmp_path, monkeypatch, PAIR, make_args(overwrite=True))
-    assert report == [("E", "mergeable", "Deutsch + English")]
+    assert report == [("E", "mergeable", "English + Deutsch")]
     assert "would overwrite" in capsys.readouterr().out
 
 
