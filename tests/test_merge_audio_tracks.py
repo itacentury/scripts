@@ -281,6 +281,43 @@ def test_alac_partner_start_within_one_frame(tmp_path: Path) -> None:
     assert m.START_TOLERANCE < english <= 0.093  # only the one-frame allowance accepts it
 
 
+@needs_tools
+def test_partner_extra_track_kept_in_sync(tmp_path: Path) -> None:
+    """A partner's second language is kept, with its own start delay, and English comes first."""
+    src: Path = tmp_path / "src"
+    src.mkdir()
+    make_video(src / "M - Deutsch.mkv", size="640x360")
+    ffmpeg(
+        "-f", "lavfi", "-i", f"testsrc2=size=320x180:rate={FPS}:duration={LENGTH}",
+        "-itsoffset", "0.476", "-f", "lavfi", "-i", f"sine=duration={LENGTH - 1}",
+        "-itsoffset", "0.476", "-f", "lavfi", "-i", f"sine=frequency=880:duration={LENGTH - 1}",
+        "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=fre",
+        str(src / "M - English.mp4"),
+    )  # fmt: skip
+    video_start, eng_start, fre_start = stream_starts(src / "M - English.mp4")
+
+    out: Path = tmp_path / "out"
+    r: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, str(SCRIPT), str(src), "-o", str(out), "--no-log"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    info: dict[str, Any] = m.run_json(["mkvmerge", "-J", str(out / "M.mkv")])
+    langs: list[str | None] = [
+        m.normalize_lang(t["properties"].get("language"))
+        for t in info["tracks"]
+        if t["type"] == "audio"
+    ]
+    assert langs == ["eng", "ger", "fre"]
+    _, english, german, french = stream_starts(out / "M.mkv")
+    assert english == pytest.approx(eng_start - video_start, abs=0.002)
+    assert german == pytest.approx(0.0, abs=m.START_TOLERANCE)
+    assert french == pytest.approx(fre_start - video_start, abs=0.002)
+
+
 # Tests below need no external tools: MediaFile is replaced by fakes.
 
 
@@ -299,7 +336,7 @@ def fake_media(
     f.track = None
     f.warnings = []
     f.delay_error = None
-    f.sync_ms = 0
+    f.offset = 0.0
     f.start_delays = {}
     f.seek_shift = 0.0
     f.duration = duration
@@ -386,6 +423,15 @@ def test_process_group_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert not (tmp_path / "out").exists()
 
 
+def test_process_group_dry_run_extra_track(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files: dict[str, list[str | None]] = {
+        "E - German.mkv": ["ger", "fre"],
+        "E - English.mkv": ["eng"],
+    }
+    report: m.Report = run_group(tmp_path, monkeypatch, files, make_args())
+    assert report == [("E", "mergeable", "Deutsch + English + Français")]
+
+
 def test_process_group_skips_existing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "E.mkv").touch()
@@ -463,7 +509,6 @@ def test_check_starts(
     partner: m.MediaFile = fake_media(Path("M - English.mp4"), ["eng"])
     partner.lang = "eng"
     partner.track = 1
-    partner.sync_ms = sync_ms
     partner.start_delays = {1: 0.0}
     streams: list[dict[str, str]] = [
         {"codec_type": "video", "start_time": "0.000"},
@@ -472,7 +517,132 @@ def test_check_starts(
     ]
     monkeypatch.setattr(m, "run_json", lambda cmd: {"streams": streams})
     monkeypatch.setattr(m, "first_packet_duration", lambda path, index: 0.093)
-    assert m.check_starts(Path("result.mkv"), [(0, main), (1, partner)]) == expected
+    ordered: list[m.OutputTrack] = [
+        m.OutputTrack(main, True, 1, "ger", 0),
+        m.OutputTrack(partner, False, 1, "eng", sync_ms),
+    ]
+    assert m.check_starts(Path("result.mkv"), ordered) == expected
+
+
+def audio_track(
+    track_id: int, lang: str | None, codec: str = "AAC", channels: int = 2
+) -> m.AudioTrack:
+    return {"id": track_id, "codec": codec, "channels": channels, "lang": lang}
+
+
+@pytest.mark.parametrize(
+    ("codec", "channels", "quality"),
+    [
+        ("AAC", 2, (2, 0)),
+        ("AC-3", 6, (6, 1)),
+        ("E-AC-3", 6, (6, 2)),
+        ("DTS", 6, (6, 2)),
+        ("DTS-HD Master Audio", 8, (8, 3)),
+        ("TrueHD Atmos", 8, (8, 3)),
+        ("FLAC", 2, (2, 3)),
+    ],
+)
+def test_audio_quality(codec: str, channels: int, quality: tuple[int, int]) -> None:
+    assert m.audio_quality(audio_track(1, "eng", codec, channels)) == quality
+
+
+def planned_files(
+    main_audio: list[m.AudioTrack], partner_audio: list[m.AudioTrack]
+) -> list[m.MediaFile]:
+    """Main 'E - English.mkv' and partner 'E - German.mkv' with languages and tracks selected."""
+    files: list[m.MediaFile] = []
+    for name, audio in (("E - English.mkv", main_audio), ("E - German.mkv", partner_audio)):
+        f: m.MediaFile = fake_media(Path(name), [])
+        f.audio = audio
+        f.detect_lang(None)
+        f.select_track()
+        files.append(f)
+    return files
+
+
+@pytest.mark.parametrize(
+    ("main_audio", "partner_audio", "expected", "note"),
+    [
+        # the example: French from the English file is kept as well
+        (
+            [audio_track(1, "fre"), audio_track(2, "eng")],
+            [audio_track(1, "ger")],
+            [
+                ("E - English.mkv", 2, "eng"),
+                ("E - German.mkv", 1, "ger"),
+                ("E - English.mkv", 1, "fre"),
+            ],
+            None,
+        ),
+        # more channels win over the file named with that language
+        (
+            [audio_track(1, "eng"), audio_track(2, "ger", "AC-3", 6)],
+            [audio_track(1, "ger")],
+            [("E - English.mkv", 1, "eng"), ("E - English.mkv", 2, "ger")],
+            "E - German.mkv: ID 1 (ger AAC 2ch) - E - English.mkv ID 2 (ger AC-3 6ch) is better",
+        ),
+        # same channels: the better codec wins
+        (
+            [audio_track(1, "eng"), audio_track(2, "ger", "DTS")],
+            [audio_track(1, "ger", "AC-3")],
+            [("E - English.mkv", 1, "eng"), ("E - English.mkv", 2, "ger")],
+            "E - German.mkv: ID 1 (ger AC-3 2ch)",
+        ),
+        # full tie: the file named with that language wins
+        (
+            [audio_track(1, "eng"), audio_track(2, "ger")],
+            [audio_track(1, "ger")],
+            [("E - English.mkv", 1, "eng"), ("E - German.mkv", 1, "ger")],
+            "E - English.mkv: ID 2 (ger AAC 2ch) - E - German.mkv",
+        ),
+        # unknown language: not taken
+        (
+            [audio_track(1, "eng"), audio_track(2, None)],
+            [audio_track(1, "ger")],
+            [("E - English.mkv", 1, "eng"), ("E - German.mkv", 1, "ger")],
+            "E - English.mkv: ID 2 (und AAC 2ch) - language unknown",
+        ),
+    ],
+)
+def test_plan_tracks(
+    main_audio: list[m.AudioTrack],
+    partner_audio: list[m.AudioTrack],
+    expected: list[tuple[str, int, str]],
+    note: str | None,
+) -> None:
+    tracks, notes = m.plan_tracks(planned_files(main_audio, partner_audio))
+    assert [(t.file.path.name, t.track_id, t.lang) for t in tracks] == expected
+    assert [t.from_main for t in tracks] == [t.file.path.name == "E - English.mkv" for t in tracks]
+    if note is None:
+        assert notes == []
+    else:
+        assert len(notes) == 1
+        assert notes[0].startswith(note)
+
+
+def test_plan_tracks_partner_sync() -> None:
+    """Every partner track gets its own start delay minus the partner's video offset."""
+    main, partner = planned_files(
+        [audio_track(1, "eng")], [audio_track(1, "ger"), audio_track(2, "fre")]
+    )
+    partner.offset = 0.1
+    partner.start_delays = {1: 0.5, 2: 0.3}
+    tracks, _ = m.plan_tracks([main, partner])
+    assert [(t.lang, t.sync_ms) for t in tracks] == [("eng", 0), ("ger", 400), ("fre", 200)]
+
+
+def test_merge_command_main_without_audio() -> None:
+    """Main keeps only its video when its track lost to a better one; English comes first."""
+    main, partner = planned_files(
+        [audio_track(1, "eng")], [audio_track(1, "ger"), audio_track(2, "eng", "DTS", 6)]
+    )
+    tracks, _ = m.plan_tracks([main, partner])
+    cmd, ordered = m.merge_command(main, tracks, Path("E.mkv.part"), "eng")
+    assert [t.lang for t in ordered] == ["eng", "ger"]
+    assert cmd[:4] == ["mkvmerge", "-o", "E.mkv.part", "-A"]  # main: video only
+    assert cmd[cmd.index("--track-order") + 1] == "0:0,1:2,1:1"
+    assert "2:yes" in cmd
+    assert "1:no" in cmd
 
 
 def test_prune_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

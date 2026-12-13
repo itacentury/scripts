@@ -19,8 +19,10 @@ Steps for each episode/movie:
      the video offset of each partner. A constant offset is corrected with mkvmerge --sync,
      a varying one means a different cut. Scenes without enough distinct content (black,
      static, differently cropped) are skipped; if too few remain, only a warning is printed.
-  4. Video from the file with the highest resolution, audio tracks of the other files added
-     (MP4/MOV audio that starts after its video keeps that delay)
+  4. Video from the file with the highest resolution, plus the best audio track of every known
+     language across all files: most channels, then the better codec (lossless > DTS/E-AC-3 >
+     AC-3 > others), on a tie the file named with that language. Tracks not taken are listed.
+     MP4/MOV audio that starts after its video keeps that delay.
   5. Audio order: the --default-lang track (default eng) first and marked as default, then the
      others
 The original files are never modified. A partial result (<name>.mkv.part) left behind by a
@@ -52,6 +54,7 @@ import subprocess
 import sys
 import traceback
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
@@ -73,6 +76,14 @@ SYNC_MIN_POINTS: int = 2  # usable points needed to trust the result
 START_TOLERANCE: float = 0.05  # allowed error of a partner's audio start in the result (s),
 # or one audio frame if longer and the start was cut (negative --sync)
 FRAME_SIZE: tuple[int, int] = (32, 18)
+
+# Audio quality tie-breaker after the channel count: substring of mkvmerge's codec name
+# (lowercase) -> rank; first match wins, so "e-ac-3" must come before "ac-3".
+CODEC_RANKS: tuple[tuple[str, int], ...] = (
+    ("truehd", 3), ("master audio", 3), ("dts-hd ma", 3), ("flac", 3), ("pcm", 3), ("alac", 3),
+    ("e-ac-3", 2), ("dts", 2),
+    ("ac-3", 1),
+)  # fmt: skip
 
 # mkvmerge decodes paths and encodes output with the locale's charset; in a non-UTF-8
 # locale (e.g. C/POSIX) it cannot open non-ASCII paths and truncates its JSON.
@@ -155,6 +166,13 @@ def split_name(stem: str) -> tuple[str, str | None]:
 def lang_name(code: str | None) -> str:
     """Track name for a language code ('ger' -> 'Deutsch'), '?' if unknown."""
     return TRACK_NAMES.get(code, code) if code else "?"
+
+
+def audio_quality(track: AudioTrack) -> tuple[int, int]:
+    """Sort key of an audio track: channel count, then codec rank (CODEC_RANKS)."""
+    codec: str = track["codec"].lower()
+    rank: int = next((r for name, r in CODEC_RANKS if name in codec), 0)
+    return track["channels"], rank
 
 
 def fps_text(fps: Fraction | None) -> str:
@@ -258,7 +276,7 @@ class MediaFile:
     lang: str | None
     track: int | None  # selected audio track ID (mkvmerge numbering)
     warnings: list[str]
-    sync_ms: int  # mkvmerge --sync delay for the selected audio track
+    offset: float  # video offset measured against main (s): partner frames come this much later
     start_delays: dict[int, float]  # audio track ID -> start after the video (MP4/MOV only)
     delay_error: str | None  # why start_delays could not be read
     seek_shift: float  # video start minus container start: -ss counts from the latter
@@ -278,7 +296,7 @@ class MediaFile:
         self.track = None
         self.warnings = []
         self.delay_error = None
-        self.sync_ms = 0
+        self.offset = 0.0
 
         ff: dict[str, Any] = run_json(
             [
@@ -368,7 +386,7 @@ class MediaFile:
         matching: list[AudioTrack] = [a for a in self.audio if a["lang"] == self.lang]
         track: AudioTrack
         if matching:
-            track = max(matching, key=lambda a: a["channels"])  # several: most channels
+            track = max(matching, key=audio_quality)  # several: the best
         elif len(self.audio) == 1:
             track = self.audio[0]
             if track["lang"] and track["lang"] != self.lang:
@@ -380,6 +398,74 @@ class MediaFile:
             return None
         self.track = track["id"]
         return self.track
+
+
+@dataclass
+class OutputTrack:
+    """An audio track planned for the result."""
+
+    file: MediaFile
+    from_main: bool
+    track_id: int
+    lang: str
+    sync_ms: int  # mkvmerge --sync delay (partners only)
+
+
+def track_sync_ms(f: MediaFile, track_id: int) -> int:
+    """--sync delay (ms) of a partner's track: its start delay minus the video offset."""
+    # Partner frames come `offset` later, so its audio must start that much earlier.
+    return round((f.start_delays.get(track_id, 0) - f.offset) * 1000)
+
+
+def describe_track(a: AudioTrack) -> str:
+    """'ID 2 (eng AC-3 6ch)' for notes."""
+    return f"ID {a['id']} ({a['lang'] or 'und'} {a['codec']} {a['channels']}ch)"
+
+
+def best_candidate(
+    found: list[tuple[MediaFile, AudioTrack]], lang: str
+) -> tuple[MediaFile, AudioTrack]:
+    """Best track of one language: audio_quality, then the file named with lang, then the first."""
+
+    def key(candidate: tuple[MediaFile, AudioTrack]) -> tuple[int, int, bool]:
+        return (*audio_quality(candidate[1]), candidate[0].lang == lang)
+
+    return max(found, key=key)
+
+
+def plan_tracks(files: list[MediaFile]) -> tuple[list[OutputTrack], list[str]]:
+    """
+    Picks the best audio track of every known language across files (main first).
+
+    Returns the tracks, ordered by the files' own languages and then by first appearance,
+    and notes on the tracks not taken.
+    """
+    candidates: dict[str, list[tuple[MediaFile, AudioTrack]]] = {
+        f.lang: [] for f in files if f.lang
+    }
+    notes: list[str] = []
+    for f in files:
+        for a in f.audio:
+            # The selected track belongs to the file's language even if tagged otherwise.
+            lang: str | None = f.lang if a["id"] == f.track else a["lang"]
+            if lang is None:
+                notes.append(f"{f.path.name}: {describe_track(a)} - language unknown")
+                continue
+            candidates.setdefault(lang, []).append((f, a))
+
+    tracks: list[OutputTrack] = []
+    for lang, found in candidates.items():
+        best_file, best = best_candidate(found, lang)
+        for f, a in found:
+            if a is not best:
+                notes.append(
+                    f"{f.path.name}: {describe_track(a)} - "
+                    f"{best_file.path.name} {describe_track(best)} is better"
+                )
+        from_main: bool = best_file is files[0]
+        sync_ms: int = 0 if from_main else track_sync_ms(best_file, best["id"])
+        tracks.append(OutputTrack(best_file, from_main, best["id"], lang, sync_ms))
+    return tracks, notes
 
 
 def compare(main: MediaFile, other: MediaFile, tolerance: float) -> tuple[bool, str]:
@@ -516,9 +602,9 @@ def judge_offsets(
     return True, median, f"offset {median:+.3f} s ({points}) → corrected"
 
 
-def track_label(f: MediaFile) -> str:
+def track_label(t: OutputTrack) -> str:
     """Audio track description for messages ('English -40 ms')."""
-    return lang_name(f.lang) + (f" {f.sync_ms:+d} ms" if f.sync_ms else "")
+    return lang_name(t.lang) + (f" {t.sync_ms:+d} ms" if t.sync_ms else "")
 
 
 def first_packet_duration(path: Path, audio_index: int) -> float:
@@ -530,11 +616,11 @@ def first_packet_duration(path: Path, audio_index: int) -> float:
     return float(packets[0].get("duration_time") or 0) if packets else 0.0
 
 
-def check_starts(part: Path, ordered: list[tuple[int, MediaFile]]) -> str | None:
+def check_starts(part: Path, ordered: list[OutputTrack]) -> str | None:
     """
     MP4/MOV partners: their start delay must end up in the result exactly once, whatever
     mkvmerge does with it when the video is dropped. Returns what is wrong, if anything.
-    The result must have one audio track per file in ordered.
+    The result must have one audio track per entry in ordered, in that order.
     """
     streams: list[dict[str, Any]] = run_json(
         ["ffprobe", "-v", "error", "-of", "json", "-show_entries",
@@ -551,14 +637,14 @@ def check_starts(part: Path, ordered: list[tuple[int, MediaFile]]) -> str | None
     # codec frame late: ~25 ms for AAC or AC-3, but ~90 ms for FLAC or ALAC. The frame length
     # is read from the partner file: mkvmerge laces FLAC and ALAC, and ffprobe then reports no
     # packet durations in the result.
-    for (i, f), start in zip(ordered, starts, strict=True):
-        expected: float = max(f.sync_ms, 0) / 1000
-        if i == 0 or not f.start_delays or abs(start - expected) <= START_TOLERANCE:
+    for t, start in zip(ordered, starts, strict=True):
+        expected: float = max(t.sync_ms, 0) / 1000
+        if t.from_main or not t.file.start_delays or abs(start - expected) <= START_TOLERANCE:
             continue
         # ffprobe lists the audio tracks in mkvmerge's order, as start_delays relies on too
-        index: int = next(n for n, a in enumerate(f.audio) if a["id"] == f.track)
-        if f.sync_ms >= 0 or not 0 <= start - expected <= first_packet_duration(f.path, index):
-            return f"{lang_name(f.lang)} starts at {start:.3f} s, expected {expected:.3f} s"
+        index: int = next(n for n, a in enumerate(t.file.audio) if a["id"] == t.track_id)
+        if t.sync_ms >= 0 or not 0 <= start - expected <= first_packet_duration(t.file.path, index):
+            return f"{lang_name(t.lang)} starts at {start:.3f} s, expected {expected:.3f} s"
     return None
 
 
@@ -591,43 +677,51 @@ def print_mkvmerge_warnings(output: str) -> None:
             print(f"  ⚠ mkvmerge: {line.removeprefix('Warning:').strip()}")
 
 
-def merge(
-    main: MediaFile, partners: list[MediaFile], target: Path, default_lang: str, tolerance: float
-) -> tuple[bool, str]:
-    """Writes main's video and all files' selected audio to target and verifies the result."""
-    files: list[MediaFile] = [main, *partners]
-    langs: list[str | None] = [f.lang for f in files]
-    has_default: bool = default_lang in langs
-    part: Path = part_path(target)
+def merge_command(
+    main: MediaFile, tracks: list[OutputTrack], part: Path, default_lang: str
+) -> tuple[list[str], list[OutputTrack]]:
+    """mkvmerge command writing main's video and tracks to part; also the tracks in result order."""
+    # Partners whose tracks all lost to better ones are left out; main always gives the video.
+    inputs: list[MediaFile] = [main]
+    for t in tracks:
+        if t.file not in inputs:
+            inputs.append(t.file)
+    default: OutputTrack = next((t for t in tracks if t.lang == default_lang), tracks[0])
     cmd: list[str] = ["mkvmerge", "-o", str(part)]
-    for i, f in enumerate(files):
-        t: int | None = f.track
-        is_default: bool = (f.lang == default_lang) if has_default else (i == 0)
-        cmd += [
-            "-a",
-            str(t),
-            "--language",
-            f"{t}:{f.lang}",
-            "--track-name",
-            f"{t}:{lang_name(f.lang)}",
-            "--default-track-flag",
-            f"{t}:{'yes' if is_default else 'no'}",
-        ]
+    for i, f in enumerate(inputs):
+        own: list[OutputTrack] = [t for t in tracks if t.file is f]
+        cmd += ["-a", ",".join(str(t.track_id) for t in own)] if own else ["-A"]
+        for t in own:
+            cmd += [
+                "--language",
+                f"{t.track_id}:{t.lang}",
+                "--track-name",
+                f"{t.track_id}:{lang_name(t.lang)}",
+                "--default-track-flag",
+                f"{t.track_id}:{'yes' if t is default else 'no'}",
+            ]
+            if t.sync_ms:
+                cmd += ["--sync", f"{t.track_id}:{t.sync_ms}"]
         if i == 0:
             for v in f.video_ids:
                 cmd += ["--default-track-flag", f"{v}:yes"]
         else:  # from partner files take audio only
             cmd += ["-D", "-S", "-B", "-M", "--no-chapters", "--no-global-tags"]
-            if f.sync_ms:
-                cmd += ["--sync", f"{t}:{f.sync_ms}"]
         cmd.append(str(f.path))
     # Track order: video, then default language first, then remaining audio tracks
     order: list[str] = [f"0:{v}" for v in main.video_ids]
-    ordered: list[tuple[int, MediaFile]] = sorted(
-        enumerate(files), key=lambda x: x[1].lang != default_lang
-    )
-    order += [f"{i}:{f.track}" for i, f in ordered]
+    ordered: list[OutputTrack] = sorted(tracks, key=lambda t: t.lang != default_lang)
+    order += [f"{inputs.index(t.file)}:{t.track_id}" for t in ordered]
     cmd += ["--track-order", ",".join(order)]
+    return cmd, ordered
+
+
+def merge(
+    main: MediaFile, tracks: list[OutputTrack], target: Path, default_lang: str, tolerance: float
+) -> tuple[bool, str]:
+    """Writes main's video and the planned audio tracks to target and verifies the result."""
+    part: Path = part_path(target)
+    cmd, ordered = merge_command(main, tracks, part, default_lang)
 
     # The finally also removes the .part file on exceptions and Ctrl+C; run_with_progress
     # kills mkvmerge before re-raising. After SIGTERM, kill or a power loss the next run
@@ -649,8 +743,8 @@ def merge(
             return False, "sanity check failed (duration of the result unreadable)"
         # The container lasts as long as its longest track, which may be a (delayed) partner's
         # audio.
-        allowed: float = max(tolerance, 2) + max(abs(f.sync_ms) for f in files) / 1000
-        if n_audio != len(files) or abs(duration - main.duration) > allowed:
+        allowed: float = max(tolerance, 2) + max(abs(t.sync_ms) for t in tracks) / 1000
+        if n_audio != len(tracks) or abs(duration - main.duration) > allowed:
             return False, f"sanity check failed ({n_audio} audio tracks, {duration:.1f} s)"
         error: str | None = check_starts(part, ordered)
         if error:
@@ -658,7 +752,7 @@ def merge(
         part.rename(target)
     finally:
         part.unlink(missing_ok=True)
-    return True, " + ".join(track_label(f) for f in files)
+    return True, " + ".join(track_label(t) for t in tracks)
 
 
 def process_folder(folder: Path, out_folder: Path, args: Args, report: Report) -> None:
@@ -781,8 +875,7 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
             reason = f"{reason}, {sync_info}" if ok else sync_info
             if ok and offset is None:
                 unverified[f] = sync_info.removeprefix("⚠ ")
-        # Partner frames come `offset` later, so its audio must start that much earlier.
-        f.sync_ms = round((f.start_delays.get(cast(int, f.track), 0) - (offset or 0)) * 1000)
+        f.offset = offset or 0.0
         print(
             f"  {'✓' if ok else '✗'} {lang_name(f.lang)}: {reason}"
             + (f", audio ID {f.track}" if ok else "")
@@ -797,6 +890,9 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
     for f, reason in rejected:  # partly matching: still report the rest
         report.append((name, f"without {lang_name(f.lang)}", reason))
     partners: list[MediaFile] = [f for f, _ in accepted]
+    planned, notes = plan_tracks([main, *partners])
+    for note in notes:
+        print(f"  note: not taken: {note}")
     # Shown in the summary too, so they do not scroll past on a library run
     warnings: list[str] = []
     for f in [main, *partners]:
@@ -804,7 +900,7 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         if f in unverified:
             warnings.append(f"{lang_name(f.lang)}: {unverified[f]}")
     suffix: str = " ⚠" if warnings else ""
-    details: str = "; ".join([" + ".join(track_label(f) for f in [main, *partners]), *warnings])
+    details: str = "; ".join([" + ".join(track_label(t) for t in planned), *warnings])
 
     if args.dry_run:
         print(f"  → would {'overwrite' if exists else 'create'}: {target}")
@@ -812,7 +908,7 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     print("  … merging", flush=True)
-    ok, info = merge(main, partners, target, args.default_lang, args.tolerance)
+    ok, info = merge(main, planned, target, args.default_lang, args.tolerance)
     print(f"  {'✓ done: ' + str(target) if ok else '✗ ' + info}")
     report.append((name, "merged" + suffix, details) if ok else (name, "error", info))
 

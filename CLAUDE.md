@@ -76,10 +76,12 @@ Single module, imported by the tests as `merge_audio_tracks`.
 - **Per group, `process_group()`** runs one linear pipeline: analyse each file
   (`MediaFile` = `ffprobe` + `mkvmerge -J`), `compare()` frame rates and durations, measure
   each partner's video offset with the frame check (`measure_offset()` / `match_clip()` on
-  small grayscale frames at `SYNC_POINTS`), `merge()` with `mkvmerge --sync`, then verify the
-  audio starts in the result with `check_starts()` against `START_TOLERANCE`.
-- **Tuning constants** (`SYNC_*`, `START_TOLERANCE`, `FRAME_SIZE`, `LOG_KEEP`) live at the top
-  of the module with their reasoning; change values there, not inline.
+  small grayscale frames at `SYNC_POINTS`), pick the best track of every known language
+  across all files with `plan_tracks()` (`audio_quality()`: channels, then `CODEC_RANKS`),
+  `merge()` with `mkvmerge --sync` per track, then verify the audio starts in the result with
+  `check_starts()` against `START_TOLERANCE`.
+- **Tuning constants** (`SYNC_*`, `START_TOLERANCE`, `FRAME_SIZE`, `CODEC_RANKS`, `LOG_KEEP`)
+  live at the top of the module with their reasoning; change values there, not inline.
 - **External tools** run through `run_tool()` / `run_json()` with `TOOL_ENV` (UTF-8 locale).
   `run_tool()` never raises on the exit code because mkvmerge uses 1 for warnings; callers
   decide. The merge itself runs through `run_with_bar()`, which shows mkvmerge's progress
