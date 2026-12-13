@@ -55,6 +55,19 @@ def test_normalize_lang(text: str | None, expected: str | None) -> None:
     assert m.normalize_lang(text) == expected
 
 
+@pytest.mark.parametrize(
+    ("properties", "expected"),
+    [
+        ({"language": "rus", "language_ietf": "ru"}, "rus"),
+        ({"language": "und", "language_ietf": "ru"}, "ru"),
+        ({"language": "UND"}, None),
+        ({}, None),
+    ],
+)
+def test_lang_tag(properties: dict[str, str], expected: str | None) -> None:
+    assert m.lang_tag(properties) == expected
+
+
 def normalized(frames: m.Frames) -> m.Frames:
     frames = frames - frames.mean(axis=1, keepdims=True)
     result: m.Frames = frames / frames.std(axis=1, keepdims=True)
@@ -383,7 +396,7 @@ def fake_media(
     f.rates = [fps]
     f.video_ids = [0]
     f.audio = [
-        {"id": i + 1, "codec": "AAC", "channels": 2, "lang": lang}
+        {"id": i + 1, "codec": "AAC", "channels": 2, "lang": lang, "tag": lang}
         for i, lang in enumerate(audio_langs)
     ]
     return f
@@ -595,9 +608,13 @@ def test_check_starts(
 
 
 def audio_track(
-    track_id: int, lang: str | None, codec: str = "AAC", channels: int = 2
+    track_id: int,
+    lang: str | None,
+    codec: str = "AAC",
+    channels: int = 2,
+    tag: str | None = None,
 ) -> m.AudioTrack:
-    return {"id": track_id, "codec": codec, "channels": channels, "lang": lang}
+    return {"id": track_id, "codec": codec, "channels": channels, "lang": lang, "tag": tag or lang}
 
 
 @pytest.mark.parametrize(
@@ -679,6 +696,13 @@ def planned_files(
             [audio_track(1, "ger")],
             [("E - English.mkv", 1, "eng"), ("E - German.mkv", 1, "ger")],
             "E - English.mkv: ID 2 (und AAC 2ch) - language unknown",
+        ),
+        # language not in LANGUAGES: not taken, shown with its tag
+        (
+            [audio_track(1, "eng"), audio_track(2, None, tag="rus")],
+            [audio_track(1, "ger")],
+            [("E - English.mkv", 1, "eng"), ("E - German.mkv", 1, "ger")],
+            "E - English.mkv: ID 2 (rus AAC 2ch) - language not in LANGUAGES",
         ),
     ],
 )

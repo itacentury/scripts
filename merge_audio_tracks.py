@@ -25,7 +25,8 @@ Steps for each episode/movie:
      language. Extra tracks are taken only for known languages no file is named with; their
      language comes from the track tag, and the best one across all files wins: most channels,
      then the better codec (lossless > DTS/E-AC-3 > AC-3 > others). Tracks not taken are
-     listed. MP4/MOV audio that starts after its video keeps that delay.
+     listed, those in other languages (e.g. rus) with their tag. MP4/MOV audio that starts
+     after its video keeps that delay.
   5. Audio order: the --default-lang track (default eng) first and marked as default, then the
      others
 The original files are never modified. A partial result (<name>.mkv.part) left behind by a
@@ -126,7 +127,8 @@ class AudioTrack(TypedDict):
     id: int
     codec: str
     channels: int
-    lang: str | None
+    lang: str | None  # normalized, None if untagged or not in LANGUAGES
+    tag: str | None  # raw tag for display ('rus'), None if untagged
 
 
 class Args(argparse.Namespace):
@@ -149,6 +151,15 @@ def normalize_lang(text: str | None) -> str | None:
     if not text:
         return None
     return ALIASES.get(text.strip().lower().split("-")[0])
+
+
+def lang_tag(properties: dict[str, Any]) -> str | None:
+    """Raw language tag of a track for display: ISO 639-2 if set, else BCP 47; 'und' -> None."""
+    for key in ("language", "language_ietf"):
+        value: str = str(properties.get(key) or "").strip().lower()
+        if value and value != "und":
+            return value
+    return None
 
 
 def split_name(stem: str) -> tuple[str, str | None]:
@@ -346,6 +357,7 @@ class MediaFile:
                 "channels": t.get("properties", {}).get("audio_channels", 0),
                 "lang": normalize_lang(t.get("properties", {}).get("language_ietf"))
                 or normalize_lang(t.get("properties", {}).get("language")),
+                "tag": lang_tag(t.get("properties", {})),
             }
             for t in tracks
             if t["type"] == "audio"
@@ -425,7 +437,7 @@ def track_sync_ms(f: MediaFile, track_id: int) -> int:
 
 def describe_track(a: AudioTrack) -> str:
     """'ID 2 (eng AC-3 6ch)' for notes."""
-    return f"ID {a['id']} ({a['lang'] or 'und'} {a['codec']} {a['channels']}ch)"
+    return f"ID {a['id']} ({a['lang'] or a['tag'] or 'und'} {a['codec']} {a['channels']}ch)"
 
 
 def best_candidate(found: list[tuple[MediaFile, AudioTrack]]) -> tuple[MediaFile, AudioTrack]:
@@ -456,7 +468,8 @@ def plan_tracks(
             # The selected track belongs to the file's language even if tagged otherwise.
             lang: str | None = f.lang if a["id"] == f.track else a["lang"]
             if lang is None:
-                notes.append(f"{f.path.name}: {describe_track(a)} - language unknown")
+                reason: str = "language not in LANGUAGES" if a["tag"] else "language unknown"
+                notes.append(f"{f.path.name}: {describe_track(a)} - {reason}")
                 continue
             owner: MediaFile | None = owners.get(lang)
             if owner is not None and a["id"] != f.track:
@@ -852,7 +865,8 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         f.detect_lang(args.no_suffix_lang)
         tracks: str = (
             ", ".join(
-                f"ID {a['id']}={a['lang'] or 'und'} {a['codec']} {a['channels']}ch" for a in f.audio
+                f"ID {a['id']}={a['lang'] or a['tag'] or 'und'} {a['codec']} {a['channels']}ch"
+                for a in f.audio
             )
             or "none"
         )
