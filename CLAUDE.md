@@ -8,9 +8,10 @@ repository.
 Media maintenance scripts for an MKV/MP4 library (Emby/Jellyfin style):
 
 - `merge_audio_tracks.py` merges language versions stored in separate files
-  (`S01E01 - German.mkv` + `S01E01 - English.mkv`) into one MKV with all audio tracks. It
-  never touches the originals; output goes to a separate folder (`-o`, default
-  `~/emby_merged/…`).
+  (`S01E01 - German.mkv` + `S01E01 - English.mkv`) into one MKV with each file's own
+  language track plus the best tagged track of other languages in `LANGUAGES`; tracks with
+  an unknown or unlisted language (e.g. `pol`) are dropped with a note. It never touches the
+  originals; output goes to a separate folder (`-o`, default `~/emby_merged/…`).
 - `reduce_subtitles.sh` removes unwanted embedded subtitle tracks from MKV/MP4/M4V by
   remuxing (no re-encoding). Originals are moved to a backup dir unless `-B` is given.
 
