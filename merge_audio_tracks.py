@@ -19,10 +19,11 @@ Steps for each episode/movie:
      the video offset of each partner. A constant offset is corrected with mkvmerge --sync,
      a varying one means a different cut. Scenes without enough distinct content (black,
      static, differently cropped) are skipped; if too few remain, only a warning is printed.
-  4. Video from the file with the highest resolution, plus the best audio track of every known
-     language across all files: most channels, then the better codec (lossless > DTS/E-AC-3 >
-     AC-3 > others), on a tie the file named with that language. Tracks not taken are listed.
-     MP4/MOV audio that starts after its video keeps that delay.
+  4. Video from the file with the highest resolution, plus the audio track of each file's own
+     language. Extra tracks are taken only for known languages no file is named with; their
+     language comes from the track tag, and the best one across all files wins: most channels,
+     then the better codec (lossless > DTS/E-AC-3 > AC-3 > others). Tracks not taken are
+     listed. MP4/MOV audio that starts after its video keeps that delay.
   5. Audio order: the --default-lang track (default eng) first and marked as default, then the
      others
 The original files are never modified. A partial result (<name>.mkv.part) left behind by a
@@ -422,27 +423,27 @@ def describe_track(a: AudioTrack) -> str:
     return f"ID {a['id']} ({a['lang'] or 'und'} {a['codec']} {a['channels']}ch)"
 
 
-def best_candidate(
-    found: list[tuple[MediaFile, AudioTrack]], lang: str
-) -> tuple[MediaFile, AudioTrack]:
-    """Best track of one language: audio_quality, then the file named with lang, then the first."""
+def best_candidate(found: list[tuple[MediaFile, AudioTrack]]) -> tuple[MediaFile, AudioTrack]:
+    """Best track of one language by audio_quality; on a tie the first."""
 
-    def key(candidate: tuple[MediaFile, AudioTrack]) -> tuple[int, int, bool]:
-        return (*audio_quality(candidate[1]), candidate[0].lang == lang)
+    def key(candidate: tuple[MediaFile, AudioTrack]) -> tuple[int, int]:
+        return audio_quality(candidate[1])
 
     return max(found, key=key)
 
 
 def plan_tracks(files: list[MediaFile]) -> tuple[list[OutputTrack], list[str]]:
     """
-    Picks the best audio track of every known language across files (main first).
+    Picks each file's selected track for its language, plus the best audio track of every other
+    known language across files (main first).
 
     Returns the tracks, ordered by the files' own languages and then by first appearance,
     and notes on the tracks not taken.
     """
-    candidates: dict[str, list[tuple[MediaFile, AudioTrack]]] = {
-        f.lang: [] for f in files if f.lang
-    }
+    # A file named with a language always supplies it: tags can be wrong (see detect_lang),
+    # so a track tagged with that language in another file must not replace it.
+    owners: dict[str, MediaFile] = {f.lang: f for f in files if f.lang}
+    candidates: dict[str, list[tuple[MediaFile, AudioTrack]]] = {lang: [] for lang in owners}
     notes: list[str] = []
     for f in files:
         for a in f.audio:
@@ -451,11 +452,18 @@ def plan_tracks(files: list[MediaFile]) -> tuple[list[OutputTrack], list[str]]:
             if lang is None:
                 notes.append(f"{f.path.name}: {describe_track(a)} - language unknown")
                 continue
+            owner: MediaFile | None = owners.get(lang)
+            if owner is not None and a["id"] != f.track:
+                notes.append(
+                    f"{f.path.name}: {describe_track(a)} - "
+                    f"{owner.path.name} ID {owner.track} is used"
+                )
+                continue
             candidates.setdefault(lang, []).append((f, a))
 
     tracks: list[OutputTrack] = []
     for lang, found in candidates.items():
-        best_file, best = best_candidate(found, lang)
+        best_file, best = best_candidate(found)
         for f, a in found:
             if a is not best:
                 notes.append(
@@ -682,7 +690,6 @@ def merge_command(
     main: MediaFile, tracks: list[OutputTrack], part: Path, default_lang: str
 ) -> tuple[list[str], list[OutputTrack]]:
     """mkvmerge command writing main's video and tracks to part; also the tracks in result order."""
-    # Partners whose tracks all lost to better ones are left out; main always gives the video.
     inputs: list[MediaFile] = [main]
     for t in tracks:
         if t.file not in inputs:
@@ -691,7 +698,7 @@ def merge_command(
     cmd: list[str] = ["mkvmerge", "-o", str(part)]
     for i, f in enumerate(inputs):
         own: list[OutputTrack] = [t for t in tracks if t.file is f]
-        cmd += ["-a", ",".join(str(t.track_id) for t in own)] if own else ["-A"]
+        cmd += ["-a", ",".join(str(t.track_id) for t in own)]
         for t in own:
             cmd += [
                 "--language",

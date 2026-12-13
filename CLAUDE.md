@@ -76,8 +76,9 @@ Single module, imported by the tests as `merge_audio_tracks`.
 - **Per group, `process_group()`** runs one linear pipeline: analyse each file
   (`MediaFile` = `ffprobe` + `mkvmerge -J`), `compare()` frame rates and durations, measure
   each partner's video offset with the frame check (`measure_offset()` / `match_clip()` on
-  small grayscale frames at `SYNC_POINTS`), pick the best track of every known language
-  across all files with `plan_tracks()` (`audio_quality()`: channels, then `CODEC_RANKS`),
+  small grayscale frames at `SYNC_POINTS`), plan the tracks with `plan_tracks()`: each
+  file's selected track for its own language, plus the best tagged track of every known
+  language no file is named with (`audio_quality()`: channels, then `CODEC_RANKS`),
   `merge()` with `mkvmerge --sync` per track, then verify the audio starts in the result with
   `check_starts()` against `START_TOLERANCE`.
 - **Tuning constants** (`SYNC_*`, `START_TOLERANCE`, `FRAME_SIZE`, `CODEC_RANKS`, `LOG_KEEP`)

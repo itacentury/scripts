@@ -587,26 +587,34 @@ def planned_files(
             ],
             None,
         ),
-        # more channels win over the file named with that language
+        # the file named with a language supplies it, even against a better tagged track
         (
             [audio_track(1, "eng"), audio_track(2, "ger", "AC-3", 6)],
             [audio_track(1, "ger")],
-            [("E - English.mkv", 1, "eng"), ("E - English.mkv", 2, "ger")],
-            "E - German.mkv: ID 1 (ger AAC 2ch) - E - English.mkv ID 2 (ger AC-3 6ch) is better",
+            [("E - English.mkv", 1, "eng"), ("E - German.mkv", 1, "ger")],
+            "E - English.mkv: ID 2 (ger AC-3 6ch) - E - German.mkv ID 1 is used",
+        ),
+        # a language no file is named with: more channels win
+        (
+            [audio_track(1, "eng"), audio_track(2, "fre")],
+            [audio_track(1, "ger"), audio_track(2, "fre", "AC-3", 6)],
+            [
+                ("E - English.mkv", 1, "eng"),
+                ("E - German.mkv", 1, "ger"),
+                ("E - German.mkv", 2, "fre"),
+            ],
+            "E - English.mkv: ID 2 (fre AAC 2ch) - E - German.mkv ID 2 (fre AC-3 6ch) is better",
         ),
         # same channels: the better codec wins
         (
-            [audio_track(1, "eng"), audio_track(2, "ger", "DTS")],
-            [audio_track(1, "ger", "AC-3")],
-            [("E - English.mkv", 1, "eng"), ("E - English.mkv", 2, "ger")],
-            "E - German.mkv: ID 1 (ger AC-3 2ch)",
-        ),
-        # full tie: the file named with that language wins
-        (
-            [audio_track(1, "eng"), audio_track(2, "ger")],
-            [audio_track(1, "ger")],
-            [("E - English.mkv", 1, "eng"), ("E - German.mkv", 1, "ger")],
-            "E - English.mkv: ID 2 (ger AAC 2ch) - E - German.mkv",
+            [audio_track(1, "eng"), audio_track(2, "fre", "DTS")],
+            [audio_track(1, "ger"), audio_track(2, "fre", "AC-3")],
+            [
+                ("E - English.mkv", 1, "eng"),
+                ("E - German.mkv", 1, "ger"),
+                ("E - English.mkv", 2, "fre"),
+            ],
+            "E - German.mkv: ID 2 (fre AC-3 2ch) - E - English.mkv ID 2 (fre DTS 2ch) is better",
         ),
         # unknown language: not taken
         (
@@ -644,18 +652,19 @@ def test_plan_tracks_partner_sync() -> None:
     assert [(t.lang, t.sync_ms) for t in tracks] == [("eng", 0), ("ger", 400), ("fre", 200)]
 
 
-def test_merge_command_main_without_audio() -> None:
-    """Main keeps only its video when its track lost to a better one; English comes first."""
+def test_merge_command_default_lang_first() -> None:
+    """The --default-lang track comes first and is the default, wherever it comes from."""
     main, partner = planned_files(
-        [audio_track(1, "eng")], [audio_track(1, "ger"), audio_track(2, "eng", "DTS", 6)]
+        [audio_track(1, "eng")], [audio_track(1, "ger"), audio_track(2, "fre")]
     )
     tracks, _ = m.plan_tracks([main, partner])
-    cmd, ordered = m.merge_command(main, tracks, Path("E.mkv.part"), "eng")
-    assert [t.lang for t in ordered] == ["eng", "ger"]
-    assert cmd[:4] == ["mkvmerge", "-o", "E.mkv.part", "-A"]  # main: video only
-    assert cmd[cmd.index("--track-order") + 1] == "0:0,1:2,1:1"
-    assert "2:yes" in cmd
-    assert "1:no" in cmd
+    cmd, ordered = m.merge_command(main, tracks, Path("E.mkv.part"), "ger")
+    assert [t.lang for t in ordered] == ["ger", "eng", "fre"]
+    assert cmd[:5] == ["mkvmerge", "-o", "E.mkv.part", "-a", "1"]
+    assert cmd[cmd.index("--track-order") + 1] == "0:0,1:1,0:1,1:2"
+    assert cmd[cmd.index("--default-track-flag") + 1] == "1:no"  # main's English
+    partner_args: list[str] = cmd[cmd.index(str(main.path)) :]
+    assert partner_args[partner_args.index("--default-track-flag") + 1] == "1:yes"
 
 
 def test_prune_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
