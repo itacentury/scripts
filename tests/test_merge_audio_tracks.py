@@ -388,12 +388,15 @@ def test_partner_extra_track_kept_in_sync(tmp_path: Path) -> None:
 # Tests below need no external tools: MediaFile is replaced by fakes.
 
 
-def fake_media(
+def fake_media(  # noqa: PLR0913 - one knob per MediaFile property the tests vary
     path: Path,
     audio_langs: list[str | None],
+    *,
     width: int = 320,
     fps: Fraction = Fraction(FPS),
     duration: float = 100.0,
+    codec: str = "h264",
+    bitrate: float | None = 5e6,
 ) -> m.MediaFile:
     """A MediaFile with the given properties, without running ffprobe or mkvmerge."""
     f: m.MediaFile = object.__new__(m.MediaFile)
@@ -409,6 +412,8 @@ def fake_media(
     f.duration = duration
     f.width = width
     f.height = width * 9 // 16
+    f.video_codec = codec
+    f.video_bitrate = bitrate
     f.fps = fps
     f.rates = [fps]
     f.video_ids = [0]
@@ -417,6 +422,63 @@ def fake_media(
         for i, lang in enumerate(audio_langs)
     ]
     return f
+
+
+@pytest.mark.parametrize(
+    ("stream", "expected"),
+    [
+        ({"bit_rate": "4000000"}, 4e6),
+        ({"tags": {"BPS": "3500000"}}, 3.5e6),
+        ({"bit_rate": "N/A", "tags": {"BPS-eng": "2000000"}}, 2e6),
+        ({}, None),
+    ],
+)
+def test_stream_bitrate(stream: dict[str, Any], expected: float | None) -> None:
+    assert m.stream_bitrate(stream) == expected
+
+
+def test_pick_main_prefers_resolution(tmp_path: Path) -> None:
+    low: m.MediaFile = fake_media(tmp_path / "M - German.mkv", ["ger"], width=1280, bitrate=20e6)
+    high: m.MediaFile = fake_media(tmp_path / "M - English.mkv", ["eng"], width=1920, bitrate=2e6)
+    assert m.pick_main([low, high]) is high
+
+
+@pytest.mark.parametrize(
+    ("winner", "loser"),
+    [
+        (("hevc", 4e6), ("h264", 5e6)),  # codec weighting
+        (("h264", 5e6), ("av1", 5e6)),  # AV1 rated low
+        (("h264", 8e6), ("h264", 5e6)),  # beyond QUALITY_MARGIN
+    ],
+)
+def test_pick_main_prefers_quality_over_length(
+    tmp_path: Path, winner: tuple[str, float], loser: tuple[str, float]
+) -> None:
+    good: m.MediaFile = fake_media(
+        tmp_path / "M - German.mkv", ["ger"], codec=winner[0], bitrate=winner[1]
+    )
+    longer: m.MediaFile = fake_media(
+        tmp_path / "M - English.mkv", ["eng"], codec=loser[0], bitrate=loser[1], duration=120
+    )
+    assert m.pick_main([good, longer]) is good
+
+
+@pytest.mark.parametrize(("extra", "longer_wins"), [(21.0, True), (0.5, False)])
+def test_pick_main_longer_at_equal_quality(tmp_path: Path, extra: float, longer_wins: bool) -> None:
+    better: m.MediaFile = fake_media(tmp_path / "M - German.mkv", ["ger"], bitrate=5.5e6)
+    longer: m.MediaFile = fake_media(
+        tmp_path / "M - English.mkv", ["eng"], bitrate=5e6, duration=100 + extra
+    )
+    assert (m.pick_main([better, longer]) is longer) == longer_wins
+
+
+def test_pick_main_without_video_bitrate_uses_size(tmp_path: Path) -> None:
+    """One file lacks the video bitrate: both are compared by size / duration."""
+    (tmp_path / "M - German.mkv").write_bytes(b"x" * 1000)
+    (tmp_path / "M - English.mkv").write_bytes(b"x" * 2000)
+    small: m.MediaFile = fake_media(tmp_path / "M - German.mkv", ["ger"], bitrate=50e6)
+    large: m.MediaFile = fake_media(tmp_path / "M - English.mkv", ["eng"], bitrate=None)
+    assert m.pick_main([small, large]) is large
 
 
 def make_args(dry_run: bool = True, overwrite: bool = False) -> m.Args:

@@ -23,12 +23,15 @@ Steps for each episode/movie:
      remain, only a warning is printed.
      The same goes for points that disagree by a frame around an offset of 1-2 frames
      (timestamp jitter or a real offset): it is not corrected.
-  4. Video from the file with the highest resolution, plus the audio track of each file's own
-     language. Extra tracks are taken only for known languages no file is named with; their
-     language comes from the track tag, and the best one across all files wins: most channels,
-     then the better codec (lossless > DTS/E-AC-3 > AC-3 > others). Tracks not taken are
-     listed, those in other languages (e.g. rus) with their tag. MP4/MOV audio that starts
-     after its video keeps that delay.
+  4. Video from the file with the highest resolution; at equal resolution the best video
+     bitrate weighted by codec (HEVC/VP9 count more than H.264, AV1 less: no hardware
+     decoding on the server); among about equal ones (within 15 %) the longer version, so an
+     extra intro stays and the other audio is delayed instead of cut. Plus the audio track
+     of each file's own language. Extra tracks are taken only for known languages no file is
+     named with; their language comes from the track tag, and the best one across all files
+     wins: most channels, then the better codec (lossless > DTS/E-AC-3 > AC-3 > others).
+     Tracks not taken are listed, those in other languages (e.g. rus) with their tag. MP4/MOV
+     audio that starts after its video keeps that delay.
   5. Audio order: the --default-lang track (default eng) first and marked as default, then the
      others
 The original files are never modified. A partial result (<name>.mkv.part) left behind by a
@@ -93,6 +96,16 @@ CODEC_RANKS: tuple[tuple[str, int], ...] = (
     ("e-ac-3", 2), ("dts", 2),
     ("ac-3", 1),
 )  # fmt: skip
+
+# Main video choice (see pick_main): resolution, then video bitrate weighted by how efficient
+# the codec is (ffprobe codec_name; others count 1.0). AV1 is rated low on purpose: the Emby
+# server cannot decode it in hardware, so transcoding it is CPU-bound.
+VIDEO_CODEC_FACTORS: dict[str, float] = {
+    "hevc": 1.5, "vp9": 1.4, "h264": 1.0, "mpeg4": 0.7, "mpeg2video": 0.5, "av1": 0.5,
+}  # fmt: skip
+QUALITY_MARGIN: float = 0.15  # weighted bitrates within this fraction of the best count as equal
+MAIN_LONGER_MARGIN: float = 1.0  # s; among equal ones a longer version (extra intro) wins only
+# beyond this: smaller differences are a few frames or audio priming
 
 # mkvmerge decodes paths and encodes output with the locale's charset; in a non-UTF-8
 # locale (e.g. C/POSIX) it cannot open non-ASCII paths and truncates its JSON.
@@ -165,6 +178,22 @@ def lang_tag(properties: dict[str, Any]) -> str | None:
         value: str = str(properties.get(key) or "").strip().lower()
         if value and value != "und":
             return value
+    return None
+
+
+def stream_bitrate(stream: dict[str, Any]) -> float | None:
+    """
+    Bitrate of an ffprobe stream in bit/s: bit_rate, else mkvmerge's statistics tag BPS
+    (MKV streams have no bit_rate); None if neither is set.
+    """
+    tags: dict[str, Any] = stream.get("tags", {})
+    for value in (stream.get("bit_rate"), tags.get("BPS"), tags.get("BPS-eng")):
+        try:
+            rate: float = float(str(value))  # ffprobe gives strings; 'None' fails like 'N/A'
+        except ValueError:
+            continue
+        if rate > 0:
+            return rate
     return None
 
 
@@ -306,6 +335,8 @@ class MediaFile:
     duration: float
     width: int
     height: int
+    video_codec: str  # ffprobe codec_name, '' if unknown
+    video_bitrate: float | None  # bit/s of the video stream, None if the file does not say
     fps: Fraction | None  # used to sample frames
     rates: list[Fraction]  # average and base frame rate, compared between versions
     video_ids: list[int]
@@ -329,8 +360,9 @@ class MediaFile:
                 "-of",
                 "json",
                 "-show_entries",
-                "format=duration,format_name,start_time:stream=index,codec_type,width,height,r_frame_rate,"
-                "avg_frame_rate,start_time:stream_disposition=attached_pic",
+                "format=duration,format_name,start_time:stream=index,codec_type,codec_name,width,"
+                "height,r_frame_rate,avg_frame_rate,start_time,bit_rate:stream_tags=BPS,BPS-eng"
+                ":stream_disposition=attached_pic",
                 str(path),
             ]
         )
@@ -346,6 +378,8 @@ class MediaFile:
         )
         self.width = v.get("width", 0)
         self.height = v.get("height", 0)
+        self.video_codec = str(v.get("codec_name") or "")
+        self.video_bitrate = stream_bitrate(v)
         # r_frame_rate is the timebase-like base rate: for VFR or soft-telecined video it can
         # be a multiple of the real rate. The average is closer to what is shown.
         avg: Fraction | None = parse_rate(v.get("avg_frame_rate"))
@@ -497,6 +531,49 @@ def plan_tracks(
         sync_ms: int = 0 if from_main else track_sync_ms(best_file, best["id"])
         tracks.append(OutputTrack(best_file, from_main, best["id"], lang, sync_ms))
     return tracks, notes
+
+
+def video_scores(files: list[MediaFile]) -> dict[MediaFile, float]:
+    """
+    Quality score per file: video bitrate times VIDEO_CODEC_FACTORS. If any file lacks the
+    video bitrate, all use the total rate (size / duration): mixed rates are not comparable.
+    """
+    use_video: bool = all(f.video_bitrate for f in files)
+    scores: dict[MediaFile, float] = {}
+    for f in files:
+        rate: float
+        if use_video:
+            rate = f.video_bitrate or 0.0
+        else:
+            rate = f.path.stat().st_size * 8 / f.duration if f.duration else 0.0
+        scores[f] = rate * VIDEO_CODEC_FACTORS.get(f.video_codec, 1.0)
+    return scores
+
+
+def pick_main(group: list[MediaFile]) -> MediaFile:
+    """
+    The file whose video goes into the result: most pixels, then the best video_scores();
+    among scores within QUALITY_MARGIN the longer version (beyond MAIN_LONGER_MARGIN), so an
+    extra intro stays in the picture and the other audio is delayed instead of cut.
+    """
+    most_pixels: int = max(f.pixels for f in group)
+    candidates: list[MediaFile] = [f for f in group if f.pixels == most_pixels]
+    scores: dict[MediaFile, float] = video_scores(candidates)
+    best: float = max(scores.values())
+    candidates = [f for f in candidates if scores[f] >= best * (1 - QUALITY_MARGIN)]
+    longest: float = max(f.duration for f in candidates)
+    candidates = [f for f in candidates if f.duration > longest - MAIN_LONGER_MARGIN]
+    return max(candidates, key=scores.__getitem__)
+
+
+def video_text(f: MediaFile) -> str:
+    """Video description for messages ('1920x1080 HEVC 8.2 Mbit/s')."""
+    text: str = f"{f.width}x{f.height}"
+    if f.video_codec:
+        text += f" {f.video_codec.upper()}"
+    if f.video_bitrate:
+        text += f" {f.video_bitrate / 1e6:.1f} Mbit/s"
+    return text
 
 
 def compare(main: MediaFile, other: MediaFile, tolerance: float) -> tuple[bool, str]:
@@ -919,8 +996,8 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         for w in f.warnings:
             print(f"  ⚠ {f.path.name}: {w}")
 
-    main: MediaFile = max(group, key=lambda f: (f.pixels, f.path.stat().st_size))
-    print(f"  video from: {main.path.name} ({main.width}x{main.height}), audio ID {main.track}")
+    main: MediaFile = pick_main(group)
+    print(f"  video from: {main.path.name} ({video_text(main)}), audio ID {main.track}")
     exists: bool = target.exists()
     if exists and not args.overwrite:
         print(f"  - {target.name} already exists (use --overwrite to replace)")
