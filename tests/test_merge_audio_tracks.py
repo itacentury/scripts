@@ -551,6 +551,19 @@ def test_main_exit_status(
     assert exit_info.value.code == status
 
 
+@pytest.mark.parametrize("value", ["-1", "-0.5", "nan", "abc"])
+def test_tolerance_rejects_invalid(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setattr(sys, "argv", ["merge_audio_tracks.py", "folder", "--tolerance", value])
+    with pytest.raises(SystemExit) as exit_info:
+        m.parse_args()
+    assert exit_info.value.code == 2
+
+
+def test_tolerance_accepts_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["merge_audio_tracks.py", "folder", "--tolerance", "0"])
+    assert m.parse_args().tolerance == 0.0
+
+
 def test_script_header_matches_pyproject() -> None:
     """The PEP 723 header keeps the script standalone; it must not drift from pyproject."""
     block: re.Match[str] | None = re.search(

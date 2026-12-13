@@ -887,6 +887,17 @@ def prune_logs(log_dir: Path) -> None:
                 p.unlink(missing_ok=True)
 
 
+def non_negative_float(text: str) -> float:
+    """argparse type for --tolerance: a negative value would reject every partner."""
+    try:
+        value: float = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number: '{text}'") from None
+    if not value >= 0:  # also rejects nan
+        raise argparse.ArgumentTypeError(f"must be >= 0, got {text}")
+    return value
+
+
 def parse_args() -> Args:
     """Parses the command line."""
     ap: argparse.ArgumentParser = argparse.ArgumentParser(
@@ -915,7 +926,7 @@ def parse_args() -> Args:
     )
     ap.add_argument(
         "--tolerance",
-        type=float,
+        type=non_negative_float,
         default=1.0,
         metavar="SEC",
         help="allowed duration difference in seconds (default: 1.0)",
