@@ -28,6 +28,8 @@ Steps for each episode/movie:
      others
 The original files are never modified. A partial result (<name>.mkv.part) left behind by a
 killed run (SIGTERM, power loss) is removed when the next run reaches its episode/movie.
+Do not run two instances on the same output folder at once: a run cannot tell another run's
+.part file from a stale one, removes it, and the other run then fails with an error.
 
 Requires: uv (runs this script and fetches Python >= 3.11 and numpy itself; not in apt, see
           https://docs.astral.sh/uv/), ffmpeg/ffprobe, mkvmerge (mkvtoolnix).
