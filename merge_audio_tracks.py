@@ -21,6 +21,8 @@ Steps for each episode/movie:
      static, differently cropped) are skipped; if too few remain, only a warning is printed.
   4. Video from the file with the highest resolution, audio tracks of the other files added
      (MP4/MOV audio that starts after its video keeps that delay)
+  5. Audio order: the --default-lang track (default eng) first and marked as default, then the
+     others
 The original files are never modified. A partial result (<name>.mkv.part) left behind by a
 killed run (SIGTERM, power loss) is removed when the next run reaches its episode/movie.
 
@@ -920,9 +922,9 @@ def parse_args() -> Args:
     )
     ap.add_argument(
         "--default-lang",
-        default="ger",
+        default="eng",
         metavar="LANG",
-        help="audio track marked as default (default: ger)",
+        help="audio track placed first and marked as default (default: eng)",
     )
     ap.add_argument(
         "--tolerance",

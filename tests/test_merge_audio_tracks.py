@@ -247,7 +247,7 @@ def test_mp4_partner_keeps_audio_delay(tmp_path: Path) -> None:
         text=True,
     )
     assert r.returncode == 0, r.stdout + r.stderr
-    _, _, english = stream_starts(out / "M.mkv")  # video, Deutsch (default), English
+    _, english, _ = stream_starts(out / "M.mkv")  # video, English (default), Deutsch
     assert english == pytest.approx(audio_start - video_start, abs=0.002)
 
 
@@ -277,7 +277,7 @@ def test_alac_partner_start_within_one_frame(tmp_path: Path) -> None:
         text=True,
     )
     assert (out / "M.mkv").exists(), r.stdout + r.stderr
-    _, _, english = stream_starts(out / "M.mkv")
+    _, english, _ = stream_starts(out / "M.mkv")
     assert m.START_TOLERANCE < english <= 0.093  # only the one-frame allowance accepts it
 
 
@@ -321,7 +321,7 @@ def make_args(dry_run: bool = True, overwrite: bool = False) -> m.Args:
     args.output = None
     args.recursive = False
     args.no_suffix_lang = None
-    args.default_lang = "ger"
+    args.default_lang = "eng"
     args.tolerance = 1.0
     args.no_frame_check = True
     args.dry_run = dry_run
