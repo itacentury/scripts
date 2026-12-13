@@ -680,12 +680,14 @@ def remove_stale_part(target: Path, dry_run: bool) -> None:
     print(f"  note: removed stale partial file from an interrupted run: {part.name}")
 
 
-def print_mkvmerge_warnings(output: str) -> None:
-    """Shows the warnings in mkvmerge's output (exit code 1), e.g. timestamp gaps in a track."""
+def mkvmerge_warnings(output: str) -> list[str]:
+    """The warnings in mkvmerge's output (exit code 1), e.g. timestamp gaps in a track."""
     # Worth knowing when spot-checking the results; the output is English via TOOL_ENV.
-    for line in output.splitlines():
-        if line.startswith("Warning:"):
-            print(f"  ⚠ mkvmerge: {line.removeprefix('Warning:').strip()}")
+    return [
+        line.removeprefix("Warning:").strip()
+        for line in output.splitlines()
+        if line.startswith("Warning:")
+    ]
 
 
 def result_order(tracks: list[OutputTrack], default_lang: str) -> list[OutputTrack]:
@@ -733,10 +735,10 @@ def merge_command(
 
 def merge(
     main: MediaFile, tracks: list[OutputTrack], target: Path, default_lang: str, tolerance: float
-) -> str | None:
+) -> tuple[str | None, list[str]]:
     """
     Writes main's video and the planned audio tracks to target and verifies the result.
-    Returns what went wrong, if anything.
+    Returns what went wrong, if anything, and mkvmerge's warnings.
     """
     part: Path = part_path(target)
     cmd, ordered = merge_command(main, tracks, part, default_lang)
@@ -747,30 +749,38 @@ def merge(
     try:
         r: subprocess.CompletedProcess[str] = run_with_bar(cmd)
         if r.returncode < 0:
-            return f"mkvmerge killed by signal {-r.returncode}"
+            return f"mkvmerge killed by signal {-r.returncode}", []
         if r.returncode not in (0, 1):
             errors: list[str] = [line for line in r.stdout.splitlines() if "Error" in line]
-            return errors[-1] if errors else r.stdout.strip()[-300:]
-        print_mkvmerge_warnings(r.stdout)
+            return (errors[-1] if errors else r.stdout.strip()[-300:]), []
+        warnings: list[str] = mkvmerge_warnings(r.stdout)
+        for w in warnings:
+            print(f"  ⚠ mkvmerge: {w}")
 
         # Sanity check: duration and number of audio tracks of the result
         result: dict[str, Any] = run_json(["mkvmerge", "-J", str(part)])
         n_audio: int = sum(1 for t in result["tracks"] if t["type"] == "audio")
         duration: float = result.get("container", {}).get("properties", {}).get("duration", 0) / 1e9
         if not duration:
-            return "sanity check failed (duration of the result unreadable)"
+            return "sanity check failed (duration of the result unreadable)", warnings
         # The container lasts as long as its longest track, which may be a (delayed) partner's
         # audio.
         allowed: float = max(tolerance, 2) + max(abs(t.sync_ms) for t in tracks) / 1000
         if n_audio != len(tracks) or abs(duration - main.duration) > allowed:
-            return f"sanity check failed ({n_audio} audio tracks, {duration:.1f} s)"
+            return f"sanity check failed ({n_audio} audio tracks, {duration:.1f} s)", warnings
         error: str | None = check_starts(part, ordered)
         if error:
-            return f"sanity check failed ({error})"
+            return f"sanity check failed ({error})", warnings
         part.rename(target)
     finally:
         part.unlink(missing_ok=True)
-    return None
+    return None, warnings
+
+
+def report_entry(name: str, status: str, labels: str, warnings: list[str]) -> tuple[str, str, str]:
+    """Summary entry of a group to merge: warnings mark the status with ⚠ and follow labels."""
+    suffix: str = " ⚠" if warnings else ""
+    return name, status + suffix, "; ".join([labels, *warnings])
 
 
 def process_folder(folder: Path, out_folder: Path, args: Args, report: Report) -> None:
@@ -916,23 +926,25 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         warnings += [f"{f.path.name}: {w}" for w in f.warnings]
         if f in unverified:
             warnings.append(f"{lang_name(f.lang)}: {unverified[f]}")
-    suffix: str = " ⚠" if warnings else ""
     ordered: list[OutputTrack] = result_order(planned, args.default_lang)
-    details: str = "; ".join([" + ".join(track_label(t) for t in ordered), *warnings])
+    labels: str = " + ".join(track_label(t) for t in ordered)
 
     if args.dry_run:
         print(f"  → would {'overwrite' if exists else 'create'}: {target}")
-        report.append((name, "mergeable" + suffix, details))
+        report.append(report_entry(name, "mergeable", labels, warnings))
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     print("  … merging", flush=True)
-    error: str | None = merge(main, planned, target, args.default_lang, args.tolerance)
+    error: str | None
+    merge_warnings: list[str]
+    error, merge_warnings = merge(main, planned, target, args.default_lang, args.tolerance)
     if error:
         print(f"  ✗ {error}")
         report.append((name, "error", error))
         return
     print(f"  ✓ done: {target}")
-    report.append((name, "merged" + suffix, details))
+    warnings += [f"mkvmerge: {w}" for w in merge_warnings]
+    report.append(report_entry(name, "merged", labels, warnings))
 
 
 class Tee:
