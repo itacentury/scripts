@@ -82,16 +82,28 @@ def test_match_clip_rejects_unrelated_content() -> None:
     assert m.match_clip(clip, window) is None
 
 
-def test_judge_offsets_even_split_is_in_sync() -> None:
-    """4 points split between 1 and 2 frames: the median 1.5 frames is no correction."""
-    offsets: list[float] = [0.08, 0.04, 0.04, 0.08 + 2e-16]
-    assert m.judge_offsets(offsets, 0.04, "4/5 points") == (True, 0.0, "in sync (4/5 points)")
+@pytest.mark.parametrize(
+    "offsets",
+    [
+        [0.08, 0.04, 0.04, 0.08 + 2e-16],  # even split: median 1.5 frames
+        [0.04, 0.04, 0.08, 0.08, 0.08],  # median 2 frames, could be jitter
+        [0.08, 0.08, 0.08, 0.08, 0.04],  # could be a real 2-frame offset with one outlier
+    ],
+)
+def test_judge_offsets_unclear_small_offset(offsets: list[float]) -> None:
+    """Disagreeing points around 1-2 frames: not corrected, but flagged."""
+    ok, offset, info = m.judge_offsets(offsets, 0.04, "5/5 points")
+    assert (ok, offset) == (True, None)
+    assert info.startswith("⚠ offset unclear (5/5 points, ")
+    assert info.endswith("- not corrected")
 
 
-def test_judge_offsets_uneven_split_is_in_sync() -> None:
-    """3 of 5 points at 2 frames, 2 at 1 frame: a median of 2 frames is still jitter."""
-    offsets: list[float] = [0.04, 0.04, 0.08, 0.08, 0.08]
-    assert m.judge_offsets(offsets, 0.04, "5/5 points") == (True, 0.0, "in sync (5/5 points)")
+def test_judge_offsets_in_sync() -> None:
+    assert m.judge_offsets([0.0, 0.0, 0.04], 0.04, "3/5 points") == (
+        True,
+        0.0,
+        "in sync (3/5 points)",
+    )
 
 
 def test_judge_offsets_corrects_large_disagreeing_offset() -> None:

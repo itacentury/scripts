@@ -19,6 +19,8 @@ Steps for each episode/movie:
      the video offset of each partner. A constant offset is corrected with mkvmerge --sync,
      a varying one means a different cut. Scenes without enough distinct content (black,
      static, differently cropped) are skipped; if too few remain, only a warning is printed.
+     The same goes for points that disagree by a frame around an offset of 1-2 frames
+     (timestamp jitter or a real offset): it is not corrected.
   4. Video from the file with the highest resolution, plus the audio track of each file's own
      language. Extra tracks are taken only for known languages no file is named with; their
      language comes from the track tag, and the best one across all files wins: most channels,
@@ -550,7 +552,7 @@ def match_clip(clip: Frames, window: Frames) -> int | None:
 def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | None, str]:
     """
     Measures how much later (+) or earlier (-) other shows the same frames as main.
-    Returns (accepted, offset in seconds or None if not measurable, description).
+    Returns (accepted, offset in seconds or None if not measurable or unclear, description).
     """
     fps: Fraction = main.fps or Fraction(25)
     frame: float = 1 / float(fps)
@@ -604,13 +606,23 @@ def judge_offsets(
             ),
         )
     # Points that disagree by a frame (timestamp jitter, e.g. H.264 in AVI) can put the median
-    # up to 2 frames away from a true offset of 0, so a median below 2.5 frames is no reliable
-    # correction then; agreeing points are corrected. The median of an even split is a half
-    # frame (plus float error), so it is rounded.
+    # up to 2 frames away from a true offset of 0, but a real 1-2 frame offset with one outlier
+    # looks the same. Neither is corrected, and the result is flagged for a spot check;
+    # agreeing points are corrected. The median of an even split is a half frame (plus float
+    # error), so it is rounded.
     spread: float = max(offsets) - min(offsets)
     in_frames: float = round(abs(median) / frame, 6)
-    if in_frames < 0.5 or (in_frames < 2.5 and spread > frame / 2):
+    if in_frames < 0.5:
         return True, 0.0, f"in sync ({points})"
+    if in_frames < 2.5 and spread > frame / 2:
+        return (
+            True,
+            None,
+            (
+                f"⚠ offset unclear ({points}, {min(offsets):+.2f} s … {max(offsets):+.2f} s) "
+                "- not corrected"
+            ),
+        )
     return True, median, f"offset {median:+.3f} s ({points}) → corrected"
 
 
