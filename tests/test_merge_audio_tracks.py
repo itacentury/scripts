@@ -137,6 +137,16 @@ def test_run_with_progress_separates_progress_from_output() -> None:
     assert r.returncode == 2
 
 
+def test_print_mkvmerge_warnings(capsys: pytest.CaptureFixture[str]) -> None:
+    output: str = (
+        "mkvmerge v104.0 ('Chimera') 64-bit\n"
+        "Warning: 'E.mkv' track 1: A timestamp gap was found.\n"
+        "Multiplexing took 1 second.\n"
+    )
+    m.print_mkvmerge_warnings(output)
+    assert capsys.readouterr().out == "  ⚠ mkvmerge: 'E.mkv' track 1: A timestamp gap was found.\n"
+
+
 def ffmpeg(*args: str) -> None:
     subprocess.run(["ffmpeg", "-y", "-v", "error", *args], check=True)
 

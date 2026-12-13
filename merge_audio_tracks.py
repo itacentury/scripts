@@ -542,6 +542,14 @@ def check_starts(part: Path, ordered: list[tuple[int, MediaFile]]) -> str | None
     return None
 
 
+def print_mkvmerge_warnings(output: str) -> None:
+    """Shows the warnings in mkvmerge's output (exit code 1), e.g. timestamp gaps in a track."""
+    # Worth knowing when spot-checking the results; the output is English via TOOL_ENV.
+    for line in output.splitlines():
+        if line.startswith("Warning:"):
+            print(f"  ⚠ mkvmerge: {line.removeprefix('Warning:').strip()}")
+
+
 def merge(
     main: MediaFile, partners: list[MediaFile], target: Path, default_lang: str, tolerance: float
 ) -> tuple[bool, str]:
@@ -588,6 +596,7 @@ def merge(
         if r.returncode not in (0, 1):
             errors: list[str] = [line for line in r.stdout.splitlines() if "Error" in line]
             return False, (errors[-1] if errors else r.stdout.strip()[-300:])
+        print_mkvmerge_warnings(r.stdout)
 
         # Sanity check: duration and number of audio tracks of the result
         result: dict[str, Any] = run_json(["mkvmerge", "-J", str(part)])
