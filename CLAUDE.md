@@ -14,6 +14,8 @@ Media maintenance scripts for an MKV/MP4 library (Emby/Jellyfin style):
   originals; output goes to a separate folder (`-o`, default `~/emby_merged/…`).
 - `reduce_subtitles.sh` removes unwanted embedded subtitle tracks from MKV/MP4/M4V by
   remuxing (no re-encoding). Originals are moved to a backup dir unless `-B` is given.
+- `check_video_resolution.sh` lists videos below a minimum resolution (default 1080p: width
+  < 1920 and height < 1080). Read-only; it changes no media file.
 
 Each script's header (module docstring / top comment) is the authoritative user
 documentation: usage, options, edge cases. Keep it in sync with `--help` and the code.
@@ -40,13 +42,15 @@ Running the tools (both support a dry run; check `--help`):
 ```bash
 ./merge_audio_tracks.py "<folder>" [-r] [--no-suffix-lang ger] [--dry-run]
 ./reduce_subtitles.sh -n -k "ger eng" <library_dir> <backup_dir>
+./check_video_resolution.sh [-W 1920] [-H 1080] <library_dir>
 ```
 
 `merge_audio_tracks.py` is a PEP 723 inline script (`#!/usr/bin/env -S uv run --script`):
 its `# /// script` header must declare the same dependencies and Python version as
 `pyproject.toml`. External tools needed at runtime: `ffmpeg`/`ffprobe` (≥ 5.1 for
 `merge_audio_tracks.py`: `-fps_mode`, checked at startup) and `mkvmerge` (mkvtoolnix);
-`reduce_subtitles.sh` additionally needs bash ≥ 4.4, GNU coreutils/sed, `jq` and `flock`.
+`reduce_subtitles.sh` additionally needs bash ≥ 4.4, GNU coreutils/sed, `jq` and `flock`;
+`check_video_resolution.sh` needs only `ffprobe`, bash ≥ 4.4, GNU coreutils/sed, `jq` and `flock`.
 
 A new Python script must be added to `[tool.mypy] files` in `pyproject.toml`, or it is not
 type-checked.
