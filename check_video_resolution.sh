@@ -38,7 +38,8 @@
 #   ./check_video_resolution.sh /media/movies
 #   ./check_video_resolution.sh -W 1280 -H 720 /media/tv     # list videos below 720p
 #
-# Requires: bash >= 4.4, GNU coreutils, ffprobe (ffmpeg), jq, flock.
+# Requires: bash >= 4.4, GNU coreutils >= 8.24, GNU sed, GNU findutils, ffprobe (ffmpeg), jq,
+#           flock.
 # See README.md for setup.
 
 set -euo pipefail
