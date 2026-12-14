@@ -10,8 +10,8 @@
 # Only the first real video track is checked; attached pictures (cover art) are ignored.
 # Checked file types: mkv mp4 m4v avi mov wmv ts m2ts webm mpg mpeg flv (any case).
 # Symlinks to video files are checked; symlinked directories are not followed, and broken
-# symlinks and symlink loops are skipped. A symlink whose target is already listed (a video
-# in the library or the target of another symlink) is skipped, so each video appears once.
+# symlinks and symlink loops are skipped. A symlink or hard link to a video that is already
+# listed (same device and inode) is skipped, so each video appears once.
 # Output, one line per file, paths relative to <library_dir>:
 #   LOW   <file>  (<width>x<height>)       below the minimum (stdout)
 #   FAIL  <file>  (<reason>)               unreadable, no video track, or a video track of
@@ -230,20 +230,27 @@ find "$SRC" \( -type f -o -type l \) \( \
        -iname '*.ts'  -o -iname '*.m2ts' -o -iname '*.webm' -o \
        -iname '*.mpg' -o -iname '*.mpeg' -o -iname '*.flv' \
      \) -print0 >"$file_list" || find_ok=0
+sort -z -o "$file_list" -- "$file_list"
 
-# Paths of regular files are canonical (SRC is resolved, symlinked dirs are not followed),
-# so a symlink's realpath can be looked up here.
-declare -A listed=()
+# Keyed by device:inode, so hard links and symlinks to one video count once. Regular files
+# are recorded first, so a video is listed under its own path rather than a symlink's, and
+# among hard links under the first in sort order.
+declare -A owner=() id_of=()
 while IFS= read -r -d '' f; do
-  [[ -L "$f" ]] || listed["$f"]=1
+  [[ -L "$f" ]] && continue
+  id="$(stat -c '%d:%i' -- "$f")" || continue
+  id_of["$f"]="$id"
+  [[ -n "${owner[$id]+x}" ]] || owner["$id"]="$f"
 done <"$file_list"
 
 while IFS= read -r -d '' f; do
   [[ -f "$f" ]] || continue
   if [[ -L "$f" ]]; then
-    target="$(realpath -- "$f")"
-    [[ -z "${listed[$target]+x}" ]] || continue
-    listed["$target"]=1
+    id="$(stat -L -c '%d:%i' -- "$f" 2>/dev/null)" || continue
+    [[ -z "${owner[$id]+x}" ]] || continue
+    owner["$id"]="$f"
+  elif [[ -n "${id_of[$f]+x}" && "${owner[${id_of[$f]}]}" != "$f" ]]; then
+    continue
   fi
   rel="${f#"$SRC"/}"
   checked=$((checked + 1))
@@ -276,7 +283,7 @@ while IFS= read -r -d '' f; do
   (( width < MIN_WIDTH && height < MIN_HEIGHT )) || continue
   echo "LOW   $rel  (${width}x${height})"
   low=$((low + 1))
-done < <(sort -z -- "$file_list")
+done <"$file_list"
 
 if (( ! find_ok )); then
   # find already printed the reason (e.g. permission denied).
