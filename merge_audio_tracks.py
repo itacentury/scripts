@@ -565,6 +565,8 @@ def plan_tracks(files: list[MediaFile]) -> tuple[list[OutputTrack], list[str]]:
 
     tracks: list[OutputTrack] = []
     for lang, found in candidates.items():
+        best_file: MediaFile
+        best: AudioTrack
         best_file, best = best_candidate(found)
         for f, a in found:
             if a is not best:
@@ -657,6 +659,8 @@ def read_frames(f: MediaFile, start: float, length: float, fps: Fraction) -> Fra
     Decodes tiny grayscale frames on the given fps grid, each z-normalized (black -> 0).
     start counts from the video stream's start.
     """
+    w: int
+    h: int
     w, h = FRAME_SIZE
     # -ss before -i seeks frame-accurately when decoding, counted from the container's start
     # (the earliest stream, e.g. AAC audio with priming); V skips attached cover pictures.
@@ -908,6 +912,8 @@ def merge(
     Returns what went wrong, if anything, and mkvmerge's warnings.
     """
     part: Path = part_path(target)
+    cmd: list[str]
+    ordered: list[OutputTrack]
     cmd, ordered = merge_command(main, tracks, part, default_lang)
 
     # The finally also removes the .part file on exceptions and Ctrl+C; run_with_progress
@@ -1072,6 +1078,7 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
             continue
         ok, reason = compare(main, f, args.tolerance)
         offset: float | None = None
+        sync_info: str
         if ok and not args.no_frame_check:
             ok, offset, sync_info = measure_offset(main, f)
             reason = f"{reason}, {sync_info}" if ok else sync_info
@@ -1090,6 +1097,8 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         report.append((name, "skipped", "; ".join(r for _, r in rejected)))
         return
     partners: list[MediaFile] = [f for f, _ in accepted]
+    planned: list[OutputTrack]
+    notes: list[str]
     planned, notes = plan_tracks([main, *partners])
     for note in notes:
         print(f"  note: not taken: {note}")
