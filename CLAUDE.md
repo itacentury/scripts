@@ -14,8 +14,8 @@ Media maintenance scripts for an MKV/MP4 library (Emby/Jellyfin style):
   originals; output goes to a separate folder (`-o`, default `~/emby_merged/…`).
 - `reduce_subtitles.sh` removes unwanted embedded subtitle tracks from MKV/MP4/M4V by
   remuxing (no re-encoding). Originals are moved to a backup dir unless `-B` is given.
-- `check_video_resolution.sh` lists videos below a minimum resolution (default 1080p: width
-  < 1920 and height < 1080). Read-only; it changes no media file.
+- `check_video_resolution.sh` lists videos below a minimum resolution (default 1080p: long
+  side < 1920 and short side < 1080, so portrait videos count like landscape ones). Read-only; it changes no media file.
 
 Each script's header (module docstring / top comment) is the authoritative user
 documentation: usage, options, edge cases. Keep it in sync with `--help` and the code.

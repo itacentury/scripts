@@ -49,6 +49,14 @@ def test_lists_videos_below_minimum(tmp_path: Path) -> None:
 
 
 @needs_tools
+def test_judges_portrait_by_long_and_short_side(tmp_path: Path) -> None:
+    make_video(tmp_path / "portrait_hd.mkv", "720x1280")
+    make_video(tmp_path / "portrait_full.mkv", "1080x1920")
+    result: subprocess.CompletedProcess[str] = check(tmp_path)
+    assert low_lines(result) == ["LOW   portrait_hd.mkv  (720x1280)"]
+
+
+@needs_tools
 def test_custom_minimum(tmp_path: Path) -> None:
     make_video(tmp_path / "sd.mkv", "640x480")
     make_video(tmp_path / "hd.mkv", "1280x720")
