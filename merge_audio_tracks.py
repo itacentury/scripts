@@ -98,6 +98,8 @@ FRAME_SIZE: tuple[int, int] = (32, 18)
 # read_frames seeks this much earlier (s), the next margin if frames are still missing: in MPEG-TS
 # ffmpeg seeks by byte position and decodes from the next keyframe, up to a GOP after the target.
 SEEK_MARGINS: tuple[float, ...] = (3.0, 15.0, 60.0)
+END_ALLOWANCE: float = 0.5  # s at the video's end where read_frames requires no frames: the
+# video duration can be a bit off
 # video_end reads the packets from this much (s) before the format duration: whether that is the
 # end (ffmpeg's Matroska muxer) or the span from the earliest stream (mkvmerge), the position
 # lies at least this far before the end, and only the last part of the file is read.
@@ -713,10 +715,9 @@ def read_frames(f: MediaFile, start: float, length: float, fps: Fraction) -> Fra
     fails or cannot decode from start.
     """
     count: int = math.ceil(round(length * fps, 6))
-    # Frames in the last half second are not required: the video duration can be a bit off.
-    # A window reaching that far cannot tell a late decoding start, but the first margin covers
-    # usual keyframe distances.
-    needed: int = min(count, max(int((f.video_duration - 0.5 - start) * fps), 0))
+    # Frames within END_ALLOWANCE of the end are not required. A window reaching that far cannot
+    # tell a late decoding start, but the first margin covers usual keyframe distances.
+    needed: int = min(count, max(int((f.video_duration - END_ALLOWANCE - start) * fps), 0))
     # Whole frames, so the grid keeps start's phase; not before the container's start, where
     # ffmpeg returns no frames from some MPEG-TS
     to_file_start: int = max(math.floor((start + f.seek_shift) * fps), 0)

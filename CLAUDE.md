@@ -82,9 +82,9 @@ Single module, imported by the tests as `merge_audio_tracks`.
   language no file is named with (`audio_quality()`: channels, then `CODEC_RANKS`),
   `merge()` with `mkvmerge --sync` per track, then verify the audio starts in the result with
   `check_starts()` against `START_TOLERANCE`.
-- **Tuning constants** (`SYNC_*`, `SEEK_MARGINS`, `END_READ`, `START_TOLERANCE`, `FRAME_SIZE`,
-  `CODEC_RANKS`, `LOG_KEEP`) live at the top of the module with their reasoning; change values
-  there, not inline.
+- **Tuning constants** (`SYNC_*`, `SEEK_MARGINS`, `END_ALLOWANCE`, `END_READ`, `START_TOLERANCE`,
+  `FRAME_SIZE`, `CODEC_RANKS`, `LOG_KEEP`) live at the top of the module with their reasoning;
+  change values there, not inline.
 - **External tools** run through `run_tool()` / `run_json()` with `TOOL_ENV` (UTF-8 locale).
   `run_tool()` never raises on the exit code because mkvmerge uses 1 for warnings; callers
   decide. The merge itself runs through `run_with_bar()`, which shows mkvmerge's progress
