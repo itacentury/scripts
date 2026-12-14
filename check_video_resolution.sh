@@ -116,6 +116,10 @@ for cmd in ffprobe jq flock realpath; do
   echo "Error: '$cmd' not found$hint." >&2; exit 1
 done
 
+# Checked before logging starts, so a mistyped path leaves no log behind.
+[[ -d "$1" ]] || { echo "Error: library dir '$1' does not exist." >&2; exit 1; }
+SRC="$(realpath "$1")"
+
 # All further output also goes to the log file. The logger ignores INT/TERM/HUP, so it
 # still records "Aborted." on Ctrl-C; sed keeps only the final state of \r progress lines.
 logging=0
@@ -174,9 +178,6 @@ if (( ! NO_LOG )); then
   echo "=== $(date "+%F %T") start: ${cmdline% }"
   echo "Log file: $LOG_FILE"
 fi
-
-[[ -d "$1" ]] || { echo "Error: library dir '$1' does not exist." >&2; exit 1; }
-SRC="$(realpath "$1")"
 
 if (( ! NO_LOG && default_log )); then
   # Names start with the date, so glob order is oldest first. The current log is the newest,
