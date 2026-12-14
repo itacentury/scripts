@@ -1013,6 +1013,13 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         print(f"  ✗ {reason}")
         report.append((name, "skipped", reason))
         return
+    # The frame check and the sanity check need them; without, both run on nonsense.
+    no_duration: list[MediaFile] = [f for f in group if not f.duration or not f.video_duration]
+    if no_duration:
+        reason = f"duration of '{no_duration[0].path.name}' unreadable"
+        print(f"  ✗ {reason}")
+        report.append((name, "skipped", reason))
+        return
     unknown: list[MediaFile] = [f for f in group if not f.lang]
     if unknown:
         reason = (

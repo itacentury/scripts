@@ -594,13 +594,18 @@ def run_group(
     monkeypatch: pytest.MonkeyPatch,
     files: dict[str, list[str | None]],
     args: m.Args,
+    durations: dict[str, float] | None = None,
 ) -> m.Report:
-    """Runs process_group on fake files (name -> audio track languages), the first the largest."""
+    """
+    Runs process_group on fake files (name -> audio track languages), the first the largest.
+    durations replaces the default duration of the files named in it.
+    """
     fakes: dict[Path, m.MediaFile] = {}
     for i, (name, audio_langs) in enumerate(files.items()):
         path: Path = tmp_path / name
         path.write_bytes(b"x")
-        fakes[path] = fake_media(path, audio_langs, width=640 if i == 0 else 320)
+        duration: float = (durations or {}).get(name, 100.0)
+        fakes[path] = fake_media(path, audio_langs, width=640 if i == 0 else 320, duration=duration)
     monkeypatch.setattr(m, "MediaFile", fakes.__getitem__)
     report: m.Report = []
     m.process_group("E", list(fakes), tmp_path / "out" / "E.mkv", args, report)
@@ -608,6 +613,15 @@ def run_group(
 
 
 PAIR: dict[str, list[str | None]] = {"E - German.mkv": ["ger"], "E - English.mkv": ["eng"]}
+
+
+@pytest.mark.parametrize("name", ["E - German.mkv", "E - English.mkv"])
+def test_process_group_skips_unreadable_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Main or partner without a duration: no bogus sync points or "different cut"."""
+    report: m.Report = run_group(tmp_path, monkeypatch, PAIR, make_args(), {name: 0.0})
+    assert report == [("E", "skipped", f"duration of '{name}' unreadable")]
 
 
 def test_process_group_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
