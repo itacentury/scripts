@@ -40,7 +40,8 @@ Steps for each episode/movie:
      partner track keeps its start relative to its own video (an MP4 delay, the leading audio
      of a DVB capture), whatever the container; the result is checked for it.
      If the video would come from an MPEG-TS whose timestamps wrap around (at 2^33/90 kHz,
-     about 26.5 h), the episode/movie is skipped.
+     about 26.5 h), it is taken from the best version that does not wrap, with a warning;
+     if every version wraps, the episode/movie is skipped.
   5. Audio order: the --default-lang track (default eng) first and marked as default, then the
      others
 The original files are never modified. A partial result (<name>.mkv.part) left behind by a
@@ -1142,13 +1143,24 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         print(f"  ✗ {reason}")
         report.append((name, "skipped", reason))
         return
-    main: MediaFile = pick_main(readable)
-    print(f"  video from: {main.path.name} ({video_text(main)}), audio ID {main.track}")
-    if main.ts_wraps:
-        reason = f"MPEG-TS timestamps wrap around in '{main.path.name}'"
+    # A wrapping TS breaks video_mux_start as main only; as a partner it merges fine
+    usable: list[MediaFile] = [f for f in readable if not f.ts_wraps]
+    if not usable:
+        names: str = ", ".join(f"'{f.path.name}'" for f in readable)
+        reason = f"MPEG-TS timestamps wrap around in {names}"
         print(f"  ✗ {reason}")
         report.append((name, "skipped", reason))
         return
+    best: MediaFile = pick_main(readable)
+    main: MediaFile = pick_main(usable)
+    print(f"  video from: {main.path.name} ({video_text(main)}), audio ID {main.track}")
+    if main is not best:
+        note: str = (
+            "video from the lower-ranked file: MPEG-TS timestamps wrap around in "
+            f"'{best.path.name}'"
+        )
+        main.warnings.append(note)
+        print(f"  ⚠ {main.path.name}: {note}")
     exists: bool = target.exists()
     if exists and not args.overwrite:
         print(f"  - {target.name} already exists (use --overwrite to replace)")

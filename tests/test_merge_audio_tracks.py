@@ -352,8 +352,8 @@ def test_measure_offset_ts_late_start(
 
 
 @needs_tools
-def test_ts_wrap_main_skipped(tmp_path: Path) -> None:
-    """A main TS wrapping 8 s in is skipped with its reason, not by the sanity check."""
+def test_ts_wrap_main_falls_back(tmp_path: Path) -> None:
+    """The better TS wrapping 8 s in becomes a partner; the video comes from the other file."""
     src: Path = tmp_path / "src"
     src.mkdir()
     plain: Path = tmp_path / "plain.mkv"
@@ -374,8 +374,10 @@ def test_ts_wrap_main_skipped(tmp_path: Path) -> None:
         text=True,
     )
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "MPEG-TS timestamps wrap around in 'M - English.ts'" in r.stdout
-    assert not (out / "M.mkv").exists()
+    assert "lower-ranked file: MPEG-TS timestamps wrap around in 'M - English.ts'" in r.stdout
+    result: m.MediaFile = m.MediaFile(out / "M.mkv")
+    assert (result.width, result.height) == (320, 180)
+    assert sorted(t["lang"] or "" for t in result.audio) == ["eng", "ger"]
 
 
 @needs_tools
@@ -810,15 +812,34 @@ def test_process_group_rejects_unreadable_partner_duration(
 @pytest.mark.parametrize(
     ("wrapping", "expected"),
     [
-        ("E - German.mkv", ("E", "skipped", "MPEG-TS timestamps wrap around in 'E - German.mkv'")),
-        ("E - English.mkv", ("E", "mergeable", "English + Deutsch")),  # partner: merges fine
+        (
+            {"E - German.mkv"},
+            (
+                "E",
+                "mergeable ⚠",
+                "English + Deutsch; E - English.mkv: video from the lower-ranked file: "
+                "MPEG-TS timestamps wrap around in 'E - German.mkv'",
+            ),
+        ),
+        ({"E - English.mkv"}, ("E", "mergeable", "English + Deutsch")),  # partner: merges fine
+        (
+            {"E - German.mkv", "E - English.mkv"},
+            (
+                "E",
+                "skipped",
+                "MPEG-TS timestamps wrap around in 'E - German.mkv', 'E - English.mkv'",
+            ),
+        ),
     ],
 )
 def test_process_group_ts_wrap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrapping: str, expected: tuple[str, str, str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wrapping: set[str],
+    expected: tuple[str, str, str],
 ) -> None:
     report: m.Report = run_group(
-        tmp_path, monkeypatch, PAIR, make_args(), wrapping=frozenset({wrapping})
+        tmp_path, monkeypatch, PAIR, make_args(), wrapping=frozenset(wrapping)
     )
     assert report == [expected]
 
