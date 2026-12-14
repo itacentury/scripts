@@ -338,6 +338,31 @@ def test_mp4_partner_keeps_audio_delay(tmp_path: Path) -> None:
 
 
 @needs_tools
+def test_merge_late_start_passes_sanity_check(tmp_path: Path) -> None:
+    """
+    Both versions start 5 s late: the result's duration (a span, mkvmerge wrote it) must not be
+    compared with main's (the end timestamp, ffmpeg wrote it).
+    """
+    src: Path = tmp_path / "src"
+    src.mkdir()
+    for name, size in (("M - Deutsch.mkv", "640x360"), ("M - English.mkv", "320x180")):
+        plain: Path = tmp_path / name
+        make_video(plain, size=size)
+        ffmpeg(
+            "-i", str(plain), "-map", "0", "-c", "copy", "-output_ts_offset", "5", str(src / name)
+        )
+    out: Path = tmp_path / "out"
+    r: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, str(SCRIPT), str(src), "-o", str(out), "--no-log"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (out / "M.mkv").exists(), r.stdout
+
+
+@needs_tools
 def test_alac_partner_start_within_one_frame(tmp_path: Path) -> None:
     """
     A negative sync cuts ALAC at its next ~93 ms frame boundary. mkvmerge laces ALAC, so the

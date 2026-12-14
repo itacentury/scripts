@@ -998,16 +998,15 @@ def merge(
         for w in warnings:
             print(f"  ⚠ mkvmerge: {w}")
 
-        # Sanity check: duration and number of audio tracks of the result
-        result: dict[str, Any] = run_json(["mkvmerge", "-J", str(part)])
-        n_audio: int = sum(1 for t in result["tracks"] if t["type"] == "audio")
-        duration: float = result.get("container", {}).get("properties", {}).get("duration", 0) / 1e9
+        # Sanity check: video duration and number of audio tracks of the result. The video is
+        # main's, so both durations are measured the same way, whoever wrote the files; the
+        # container durations are not (see MediaFile) and include delayed partner audio.
+        result: MediaFile = MediaFile(part)
+        n_audio: int = len(result.audio)
+        duration: float = result.video_duration
         if not duration:
             return "sanity check failed (duration of the result unreadable)", warnings
-        # The container lasts as long as its longest track, which may be a (delayed) partner's
-        # audio.
-        allowed: float = max(tolerance, 2) + max(abs(t.sync_ms) for t in tracks) / 1000
-        if n_audio != len(tracks) or abs(duration - main.duration) > allowed:
+        if n_audio != len(tracks) or abs(duration - main.video_duration) > max(tolerance, 2):
             return f"sanity check failed ({n_audio} audio tracks, {duration:.1f} s)", warnings
         error: str | None = check_starts(part, ordered)
         if error:
