@@ -25,8 +25,8 @@
 #   ./check_video_resolution.sh [-W N] [-H N] [-L PATH|--no-log] <library_dir>
 #
 # Options:
-#   -W, --min-width N     minimum width in pixels (default 1920)
-#   -H, --min-height N    minimum height in pixels (default 1080)
+#   -W, --min-width N     minimum width in pixels (default 1920, at most 999999)
+#   -H, --min-height N    minimum height in pixels (default 1080, at most 999999)
 #   -L, --log-file PATH   also write all output to PATH (appended)
 #                         default: logs/check_video_resolution_<date>_<time>_<pid>.log
 #                         next to this script (the newest LOG_KEEP logs are kept, see -h;
@@ -108,10 +108,11 @@ while (( $# )); do
   esac
 done
 
-[[ "$MIN_WIDTH" =~ ^[1-9][0-9]*$ ]] \
-  || { echo "Error: --min-width needs a positive integer." >&2; exit 1; }
-[[ "$MIN_HEIGHT" =~ ^[1-9][0-9]*$ ]] \
-  || { echo "Error: --min-height needs a positive integer." >&2; exit 1; }
+# At most 6 digits: larger values would overflow bash arithmetic and silently match nothing.
+[[ "$MIN_WIDTH" =~ ^[1-9][0-9]{0,5}$ ]] \
+  || { echo "Error: --min-width needs a positive integer up to 999999." >&2; exit 1; }
+[[ "$MIN_HEIGHT" =~ ^[1-9][0-9]{0,5}$ ]] \
+  || { echo "Error: --min-height needs a positive integer up to 999999." >&2; exit 1; }
 
 if [[ $# -ne 1 ]]; then
   usage >&2

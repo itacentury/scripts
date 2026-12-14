@@ -82,7 +82,7 @@ def test_unreadable_file_fails(tmp_path: Path) -> None:
     assert fail_lines(result) == ["FAIL  bad.mkv  (unreadable, probe failed)"]
 
 
-@pytest.mark.parametrize("value", ["0", "-5", "abc", "1.5"])
+@pytest.mark.parametrize("value", ["0", "-5", "abc", "1.5", "1000000", "9223372036854775808"])
 def test_rejects_invalid_minimum(tmp_path: Path, value: str) -> None:
     result: subprocess.CompletedProcess[str] = check(tmp_path, "-W", value)
     assert result.returncode == 1
