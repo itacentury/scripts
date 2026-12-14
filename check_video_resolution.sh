@@ -194,12 +194,20 @@ if (( ! NO_LOG )); then
 fi
 
 if (( ! NO_LOG && default_log )); then
-  # Names start with the date, so glob order is oldest first. The current log is the newest,
-  # so a concurrent run never removes it. Only the script's own log folder is pruned, never
-  # a directory given with -L.
+  # Each run holds a shared lock on its own log until it exits; pruning removes a log only
+  # under an exclusive lock, so the log of a run still in progress is kept, however many
+  # runs started after it. Opened after the loggers started, so they do not inherit it.
+  exec 8>>"$LOG_FILE"
+  flock -s 8
+  # Names start with the date, so glob order is roughly oldest first (within one second
+  # they sort by PID as a string). Only the script's own log folder is pruned, never a
+  # directory given with -L.
   old_logs=("$(dirname -- "$LOG_FILE")"/check_video_resolution_*.log)
   if (( ${#old_logs[@]} > LOG_KEEP )); then
-    rm -f -- "${old_logs[@]:0:${#old_logs[@]}-LOG_KEEP}" 2>/dev/null || true
+    for old_log in "${old_logs[@]:0:${#old_logs[@]}-LOG_KEEP}"; do
+      [[ "$old_log" != "$LOG_FILE" ]] || continue
+      flock -n -x "$old_log" rm -f -- "$old_log" 2>/dev/null || true
+    done
   fi
 fi
 

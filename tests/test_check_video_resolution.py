@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import fcntl
 import shutil
 import subprocess
 from pathlib import Path
@@ -121,3 +122,28 @@ def test_keeps_one_line_per_file(tmp_path: Path) -> None:
     assert notes
     assert all(line.startswith("      note: new?line.mkv: ") for line in notes)
     assert str(tmp_path) not in result.stderr
+
+
+@needs_tools
+def test_pruning_keeps_logs_in_use(tmp_path: Path) -> None:
+    """Logs beyond LOG_KEEP are pruned, except one whose run still holds it."""
+    script: Path = tmp_path / "bin" / SCRIPT.name
+    script.parent.mkdir()
+    shutil.copy2(SCRIPT, script)
+    logs: Path = script.parent / "logs"
+    logs.mkdir()
+    old: list[Path] = [
+        logs / f"check_video_resolution_2000-01-01_00-00-{i:02}_1.log" for i in range(31)
+    ]
+    for log in old:
+        log.write_text("old\n")
+    library: Path = tmp_path / "lib"
+    library.mkdir()
+    with old[0].open() as held:
+        fcntl.flock(held, fcntl.LOCK_SH)
+        result: subprocess.CompletedProcess[str] = run(library, script=script)
+    assert result.returncode == 0, result.stderr
+    assert old[0].exists()
+    assert not old[1].exists()
+    assert all(log.exists() for log in old[2:])
+    assert len(list(logs.glob("*.log"))) == 31  # 30 kept + the held one
