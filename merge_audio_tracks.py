@@ -98,6 +98,10 @@ FRAME_SIZE: tuple[int, int] = (32, 18)
 # read_frames seeks this much earlier (s), the next margin if frames are still missing: in MPEG-TS
 # ffmpeg seeks by byte position and decodes from the next keyframe, up to a GOP after the target.
 SEEK_MARGINS: tuple[float, ...] = (3.0, 15.0, 60.0)
+# video_end reads the packets from this much (s) before the format duration: whether that is the
+# end (ffmpeg's Matroska muxer) or the span from the earliest stream (mkvmerge), the position
+# lies at least this far before the end, and only the last part of the file is read.
+END_READ: float = 30.0
 
 # Audio quality tie-breaker after the channel count: substring of mkvmerge's codec name
 # (lowercase) -> rank; first match wins, so "e-ac-3" must come before "ac-3".
@@ -392,11 +396,16 @@ class MediaFile:
         self.video_start = float(v.get("start_time") or 0)
         self.seek_shift = self.video_start - float(ff.get("format", {}).get("start_time") or 0)
         formats: list[str] = str(ff.get("format", {}).get("format_name", "")).split(",")
-        # Matroska streams have no duration (their DURATION tag is the end with ffmpeg, the
-        # span with mkvmerge); there the container's end minus the video start is used. Its
-        # format duration is that end, elsewhere the span from the container's start.
-        until_video: float = self.video_start if "matroska" in formats else self.seek_shift
-        self.video_duration = float(v.get("duration") or 0) or max(self.duration - until_video, 0.0)
+        # Matroska streams have no duration, and the format duration is the end timestamp when
+        # ffmpeg wrote the file but the span from the earliest stream when mkvmerge did: the
+        # last video packet is read instead. Elsewhere the format duration is that span.
+        if "matroska" in formats:
+            end: float = video_end(path, self.duration) if self.duration else 0.0
+            self.video_duration = max(end - self.video_start, 0.0) if end else 0.0
+        else:
+            self.video_duration = float(v.get("duration") or 0) or max(
+                self.duration - self.seek_shift, 0.0
+            )
         self.width = v.get("width", 0)
         self.height = v.get("height", 0)
         self.video_codec = str(v.get("codec_name") or "")
@@ -831,6 +840,24 @@ def first_packet_duration(path: Path, audio_index: int) -> float:
          "-read_intervals", "%+#1", "-show_entries", "packet=duration_time", str(path)]
     ).get("packets", [])  # fmt: skip
     return float(packets[0].get("duration_time") or 0) if packets else 0.0
+
+
+def video_end(path: Path, duration: float) -> float:
+    """End timestamp of the video stream (s), read from its packets near duration; 0 if none."""
+    packets: list[dict[str, Any]] = run_json(
+        ["ffprobe", "-v", "error", "-of", "json", "-select_streams", "V:0",
+         "-read_intervals", f"{max(duration - END_READ, 0.0):.3f}%",
+         "-show_entries", "packet=pts_time,duration_time", str(path)]
+    ).get("packets", [])  # fmt: skip
+    # The maximum, not the last packet: with B-frames packets come in decoding order
+    return max(
+        (
+            float(p["pts_time"]) + float(p.get("duration_time") or 0)
+            for p in packets
+            if p.get("pts_time") not in (None, "N/A")
+        ),
+        default=0.0,
+    )
 
 
 def check_starts(part: Path, ordered: list[OutputTrack]) -> str | None:

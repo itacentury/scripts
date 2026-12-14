@@ -449,12 +449,21 @@ def test_video_duration_ignores_leading_audio(tmp_path: Path, ext: str) -> None:
 
 
 @needs_tools
-def test_video_duration_ignores_late_start(tmp_path: Path) -> None:
-    """Matroska's duration is its end timestamp: streams that all start late do not count."""
+@pytest.mark.parametrize("mkvmerge_remux", [False, True])
+def test_video_duration_ignores_late_start(tmp_path: Path, mkvmerge_remux: bool) -> None:
+    """
+    Streams that all start late do not count, whether the Matroska duration is the end
+    timestamp (ffmpeg) or the span from the earliest stream (mkvmerge).
+    """
     src: Path = tmp_path / "src.mkv"
+    shifted: Path = tmp_path / "shifted.mkv"
     path: Path = tmp_path / "M - English.mkv"
     make_video(src)
-    ffmpeg("-i", str(src), "-map", "0", "-c", "copy", "-output_ts_offset", "1.5", str(path))
+    ffmpeg("-i", str(src), "-map", "0", "-c", "copy", "-output_ts_offset", "1.5", str(shifted))
+    if mkvmerge_remux:
+        subprocess.run(["mkvmerge", "-q", "-o", str(path), str(shifted)], check=True)
+    else:
+        shifted.rename(path)
     assert min(stream_starts(path)) > 1.4
     assert m.MediaFile(path).video_duration == pytest.approx(LENGTH, abs=0.1)
 
