@@ -33,7 +33,7 @@ uv sync                      # install deps + dev tools into .venv
 uv run ruff format .         # format
 uv run ruff check            # lint
 uv run mypy                  # strict type check (files listed in [tool.mypy] in pyproject.toml)
-uv run shellcheck *.sh       # lint the bash script (shellcheck-py is a dev dependency)
+uv run shellcheck *.sh       # lint the bash scripts (shellcheck-py is a dev dependency)
 uv run pytest                # tests
 ```
 
@@ -114,6 +114,6 @@ Single module, imported by the tests as `merge_audio_tracks`.
 
 - `README.md` holds the end-user setup; keep it and the "Requires" lines of the script headers
   in sync with the runtime dependencies.
-- `logs/` holds runtime logs of both scripts and is gitignored.
+- `logs/` holds runtime logs of all scripts and is gitignored.
 - The repository has no package (`[tool.uv] package = false`); tests import the script via
   `pythonpath = ["."]`.
