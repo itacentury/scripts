@@ -10,7 +10,8 @@
 # Only the first real video track is checked; attached pictures (cover art) are ignored.
 # Checked file types: mkv mp4 m4v avi mov wmv ts m2ts webm mpg mpeg flv (any case).
 # Symlinks to video files are checked; symlinked directories are not followed, and broken
-# symlinks and symlink loops are skipped.
+# symlinks and symlink loops are skipped. A symlink whose target is already listed (a video
+# in the library or the target of another symlink) is skipped, so each video appears once.
 # Output, one line per file, paths relative to <library_dir>:
 #   LOW   <file>  (<width>x<height>)       below the minimum (stdout)
 #   FAIL  <file>  (<reason>)               unreadable, no video track, or a video track of
@@ -230,8 +231,20 @@ find "$SRC" \( -type f -o -type l \) \( \
        -iname '*.mpg' -o -iname '*.mpeg' -o -iname '*.flv' \
      \) -print0 >"$file_list" || find_ok=0
 
+# Paths of regular files are canonical (SRC is resolved, symlinked dirs are not followed),
+# so a symlink's realpath can be looked up here.
+declare -A listed=()
+while IFS= read -r -d '' f; do
+  [[ -L "$f" ]] || listed["$f"]=1
+done <"$file_list"
+
 while IFS= read -r -d '' f; do
   [[ -f "$f" ]] || continue
+  if [[ -L "$f" ]]; then
+    target="$(realpath -- "$f")"
+    [[ -z "${listed[$target]+x}" ]] || continue
+    listed["$target"]=1
+  fi
   rel="${f#"$SRC"/}"
   checked=$((checked + 1))
 
