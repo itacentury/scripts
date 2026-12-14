@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# check_video_resolution.sh
+#
+# Lists all videos in a library below a minimum resolution (default 1080p).
+# Read-only: no file is changed.
+# A video counts as large enough if it is at least --min-width pixels wide OR at least
+# --min-height pixels high, so wide-screen films (e.g. 1920x800) count as Full HD.
+# Only the first real video track is checked; attached pictures (cover art) are ignored.
+# Checked file types: mkv mp4 m4v avi mov wmv ts m2ts webm mpg mpeg flv (any case).
+# Output, one line per file, paths relative to <library_dir>:
+#   LOW   <file>  (<width>x<height>)       below the minimum (stdout)
+#   FAIL  <file>  (<reason>)               unreadable or without a video track (stderr)
+# Messages from probing a file are printed as "note: <file>: <message>".
+#
+# Usage:
+#   ./check_video_resolution.sh [-W N] [-H N] [-L PATH|--no-log] <library_dir>
+#
+# Options:
+#   -W, --min-width N     minimum width in pixels (default 1920)
+#   -H, --min-height N    minimum height in pixels (default 1080)
+#   -L, --log-file PATH   also write all output to PATH (appended)
+#                         default: logs/check_video_resolution_<date>_<time>_<pid>.log
+#                         next to this script (the newest LOG_KEEP logs are kept, see -h;
+#                         if that folder is not writable, the run continues without a
+#                         log with a warning); stdout and stderr stay separate, so in the
+#                         log their lines may be slightly out of order
+#       --no-log          write no log file (the last of -L and --no-log wins)
+#   -h, --help            show usage
+# No environment variables are read; all configuration is done via options.
+#
+# Exit status: 0 = all files readable, 1 = at least one file failed or a usage/setup error.
+#
+# Example:
+#   ./check_video_resolution.sh /media/movies
+#   ./check_video_resolution.sh -W 1280 -H 720 /media/tv     # list videos below 720p
+#
+# Requires: bash >= 4.4, GNU coreutils, ffprobe (ffmpeg), jq, flock.
+# See README.md for setup.
+
+set -euo pipefail
+
+# 4.4+: empty "${arr[@]}" under set -u.
+(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )) \
+  || { echo "Error: bash >= 4.4 required." >&2; exit 1; }
+
+# External tools run under a UTF-8 locale (repo convention, see docs/code-style.md).
+# C.UTF-8 keeps C's number formatting and collation.
+if command -v locale >/dev/null && [[ "$(locale charmap 2>/dev/null)" != UTF-8 ]] \
+   && [[ "$(LC_ALL=C.UTF-8 locale charmap 2>/dev/null)" == UTF-8 ]]; then
+  export LC_ALL=C.UTF-8
+fi
+
+MIN_WIDTH=1920
+MIN_HEIGHT=1080
+LOG_FILE=""
+NO_LOG=0
+LOG_KEEP=30   # newest default log files kept (current included)
+
+usage() {
+  cat <<EOF
+Usage: $0 [-W N] [-H N] [-L PATH|--no-log] <library_dir>
+  Lists videos that are narrower than --min-width AND lower than --min-height.
+  -W, --min-width N     minimum width in pixels (default 1920)
+  -H, --min-height N    minimum height in pixels (default 1080)
+  -L, --log-file PATH   also write all output to PATH (appended); default:
+                        logs/check_video_resolution_<date>_<time>_<pid>.log next to this
+                        script (newest $LOG_KEEP logs kept; not writable = warning, no log);
+                        in the log, stdout and stderr lines may be slightly out of order
+      --no-log          write no log file (the last of -L and --no-log wins)
+  -h, --help            show this help
+EOF
+}
+
+orig_args=("$@")
+while (( $# )); do
+  case "$1" in
+    -W|--min-width)
+      (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
+      MIN_WIDTH="$2"; shift 2 ;;
+    --min-width=*) MIN_WIDTH="${1#*=}"; shift ;;
+    -H|--min-height)
+      (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
+      MIN_HEIGHT="$2"; shift 2 ;;
+    --min-height=*) MIN_HEIGHT="${1#*=}"; shift ;;
+    -L|--log-file)
+      (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
+      LOG_FILE="$2"; NO_LOG=0; shift 2 ;;
+    --log-file=*) LOG_FILE="${1#*=}"; NO_LOG=0; shift ;;
+    --no-log)     NO_LOG=1; LOG_FILE=""; shift ;;
+    -h|--help)    usage; exit 0 ;;
+    --)           shift; break ;;
+    -*)           echo "Error: unknown option '$1'." >&2; usage >&2; exit 1 ;;
+    *)            break ;;
+  esac
+done
+
+[[ "$MIN_WIDTH" =~ ^[1-9][0-9]*$ ]] \
+  || { echo "Error: --min-width needs a positive integer." >&2; exit 1; }
+[[ "$MIN_HEIGHT" =~ ^[1-9][0-9]*$ ]] \
+  || { echo "Error: --min-height needs a positive integer." >&2; exit 1; }
+
+if [[ $# -ne 1 ]]; then
+  usage >&2
+  exit 1
+fi
+
+for cmd in ffprobe jq flock realpath; do
+  command -v "$cmd" >/dev/null && continue
+  hint=""
+  [[ $cmd == ffprobe ]] && hint=" (install the ffmpeg package)"
+  echo "Error: '$cmd' not found$hint." >&2; exit 1
+done
+
+# All further output also goes to the log file. The logger ignores INT/TERM/HUP, so it
+# still records "Aborted." on Ctrl-C; sed keeps only the final state of \r progress lines.
+logging=0
+# shellcheck disable=SC2329  # invoked via trap EXIT and on_exit
+finish_log() {   # <exit status>
+  (( logging )) || return 0
+  echo "=== $(date '+%F %T') end: exit status $1"
+  # Closing the pipes ends the loggers; wait so their last lines appear before the prompt.
+  # bash < 5.1 cannot wait for an earlier process substitution, so the loggers are
+  # awaited via the shared lock they inherited on fd 7 (a private temp file): the
+  # exclusive lock is granted once tee and sed, the only holders, are done.
+  exec 1>&3 2>&4
+  flock -x -w 10 "$log_lock" true 2>/dev/null || true
+  rm -f -- "$log_lock"
+  logging=0
+}
+default_log=0
+if (( ! NO_LOG )); then
+  if [[ -z "$LOG_FILE" ]]; then
+    default_log=1
+    # The PID keeps runs started in the same second from sharing (and deleting) one log.
+    LOG_FILE="$(dirname -- "$(realpath -- "$0")")/logs/check_video_resolution_$(date +%F_%H-%M-%S)_$$.log"
+  fi
+  if ! { mkdir -p -- "$(dirname -- "$LOG_FILE")" && : >>"$LOG_FILE"; } 2>/dev/null; then
+    (( default_log )) || { echo "Error: cannot write log file '$LOG_FILE'." >&2; exit 1; }
+    # The default location may be read-only (system install, other user); not fatal.
+    echo "Warning: cannot write log file '$LOG_FILE'; continuing without a log" \
+         "(use -L PATH or --no-log)." >&2
+    NO_LOG=1
+  fi
+fi
+if (( ! NO_LOG )); then
+  exec 3>&1 4>&2
+  # One logger per stream, so stderr stays on the original stderr (fd 4) and stdout on the
+  # original stdout (fd 3); both append to the log, so their lines may interleave slightly
+  # out of order. A separate sh: bash does not keep trap '' INT for commands run from a
+  # process substitution. tee writes via the inherited fd, never via /dev/fd/3: on Linux
+  # that path re-opens (and truncates) a redirected file. /dev/fd/5 is the pipe to sed.
+  # shellcheck disable=SC2016  # expanded later by sh -c, not here
+  log_sink='trap "" INT TERM HUP
+            { tee --output-error=warn /dev/fd/5 >&"$2"; } 5>&1 |
+              sed -u "s/\r\$//; s/.*\r//" >>"$1"'
+  # stderr logger first, so it does not hold the stdout pipe open.
+  # A private lock file, shared-locked before the loggers start so they inherit it
+  # (see finish_log); closed again here so other children do not hold it.
+  log_lock="$(mktemp)"
+  exec 7>"$log_lock"
+  flock -s 7
+  exec 2> >(exec sh -c "$log_sink" sh "$LOG_FILE" 4)
+  exec > >(exec sh -c "$log_sink" sh "$LOG_FILE" 3)
+  exec 7>&-
+  logging=1
+  # Replaced by on_exit (which calls finish_log) once the main setup is done.
+  trap 'finish_log $?' EXIT
+  cmdline="$(printf "%q " "$0" "${orig_args[@]}")"
+  echo "=== $(date "+%F %T") start: ${cmdline% }"
+  echo "Log file: $LOG_FILE"
+fi
+
+[[ -d "$1" ]] || { echo "Error: library dir '$1' does not exist." >&2; exit 1; }
+SRC="$(realpath "$1")"
+
+if (( ! NO_LOG && default_log )); then
+  # Names start with the date, so glob order is oldest first. The current log is the newest,
+  # so a concurrent run never removes it. Only the script's own log folder is pruned, never
+  # a directory given with -L.
+  old_logs=("$(dirname -- "$LOG_FILE")"/check_video_resolution_*.log)
+  if (( ${#old_logs[@]} > LOG_KEEP )); then
+    rm -f -- "${old_logs[@]:0:${#old_logs[@]}-LOG_KEEP}" 2>/dev/null || true
+  fi
+fi
+
+file_list="$(mktemp)"
+probe_err="$(mktemp)"
+# shellcheck disable=SC2329  # invoked via trap EXIT
+on_exit() {
+  local rc=$?
+  rm -f -- "$file_list" "$probe_err"
+  finish_log "$rc"
+}
+trap on_exit EXIT
+trap 'echo; echo "Aborted." >&2; exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# Prints "<width> <height>" of the first video track of $1 that is not an attached picture
+# ("V" instead of "v"), or nothing if there is none.
+probe_resolution() {
+  local json
+  json="$(ffprobe -v error -select_streams V:0 -show_entries stream=width,height \
+                  -of json "$1" </dev/null)" || return 1
+  jq -r '.streams[0] // empty | "\(.width // "") \(.height // "")"' <<< "$json"
+}
+
+echo "Minimum resolution: ${MIN_WIDTH}x${MIN_HEIGHT} (width OR height is enough)"
+
+checked=0; low=0; failed=0
+
+# Listed completely first, so a find error is known before the summary.
+find_ok=1
+find "$SRC" -type f \( \
+       -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' -o \
+       -iname '*.avi' -o -iname '*.mov' -o -iname '*.wmv' -o \
+       -iname '*.ts'  -o -iname '*.m2ts' -o -iname '*.webm' -o \
+       -iname '*.mpg' -o -iname '*.mpeg' -o -iname '*.flv' \
+     \) -print0 >"$file_list" || find_ok=0
+
+while IFS= read -r -d '' f; do
+  rel="${f#"$SRC"/}"
+  checked=$((checked + 1))
+
+  # Probe into a variable first: a process substitution would hide the exit status.
+  # Its messages name no file, so they are re-printed with it.
+  probe_rc=0
+  resolution="$(probe_resolution "$f" 2>"$probe_err")" || probe_rc=$?
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    echo "      note: $rel: $line" >&2
+  done <"$probe_err"
+  if (( probe_rc != 0 )); then
+    echo "FAIL  $rel  (unreadable, probe failed)" >&2
+    failed=$((failed + 1))
+    continue
+  fi
+
+  read -r width height <<< "$resolution"
+  if [[ ! "$width" =~ ^[1-9][0-9]*$ || ! "$height" =~ ^[1-9][0-9]*$ ]]; then
+    echo "FAIL  $rel  (no video track)" >&2
+    failed=$((failed + 1))
+    continue
+  fi
+
+  (( width < MIN_WIDTH && height < MIN_HEIGHT )) || continue
+  echo "LOW   $rel  (${width}x${height})"
+  low=$((low + 1))
+done < <(sort -z -- "$file_list")
+
+if (( ! find_ok )); then
+  # find already printed the reason (e.g. permission denied).
+  echo "FAIL  (find could not read the whole library; files there were not checked)" >&2
+  failed=$((failed + 1))
+fi
+
+echo
+echo "Summary:"
+echo "  checked:                 $checked"
+echo "  below minimum:           $low"
+echo "  failed:                  $failed"
+
+exit $(( failed > 0 ))
