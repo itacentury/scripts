@@ -52,8 +52,8 @@ its `# /// script` header must declare the same dependencies and Python version 
 `pyproject.toml`. External tools needed at runtime: `ffmpeg`/`ffprobe` (≥ 5.1 for
 `merge_audio_tracks.py`: `-fps_mode`, checked at startup) and `mkvmerge` (mkvtoolnix);
 `reduce_subtitles.sh` additionally needs bash ≥ 4.4, GNU coreutils/sed, `jq` and `flock`;
-`check_video_resolution.sh` needs only `ffprobe`, bash ≥ 4.4, GNU coreutils/sed/findutils,
-`jq` and `flock`.
+`check_video_resolution.sh` needs no mkvmerge; it needs `ffprobe`, bash ≥ 4.4, GNU
+coreutils/sed/findutils, `jq` and `flock`.
 
 A new Python script must be added to `[tool.mypy] files` in `pyproject.toml`, or it is not
 type-checked.
