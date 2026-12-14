@@ -35,6 +35,6 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg mkvtoolnix
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg mkvtoolnix jq
       - run: mkvmerge --version
       - run: uv run pytest

@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SCRIPT: Path = Path(__file__).resolve().parent.parent / "check_video_resolution.sh"
+TOOLS: bool = all(shutil.which(t) for t in ("ffmpeg", "ffprobe", "jq", "flock"))
+needs_tools = pytest.mark.skipif(not TOOLS, reason="ffmpeg/ffprobe/jq/flock not installed")
+
+
+def make_video(path: Path, size: str) -> None:
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=s={size}:d=0.2",
+         "-c:v", "ffv1", str(path)],
+        check=True,
+    )  # fmt: skip
+
+
+def run(library: Path, *args: str, script: Path = SCRIPT) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(script), *args, str(library)], capture_output=True, text=True, check=False
+    )
+
+
+def check(library: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return run(library, "--no-log", *args)
+
+
+def low_lines(result: subprocess.CompletedProcess[str]) -> list[str]:
+    return [line for line in result.stdout.splitlines() if line.startswith("LOW")]
+
+
+def fail_lines(result: subprocess.CompletedProcess[str]) -> list[str]:
+    return [line for line in result.stderr.splitlines() if line.startswith("FAIL")]
+
+
+@needs_tools
+def test_lists_videos_below_minimum(tmp_path: Path) -> None:
+    make_video(tmp_path / "sd.mkv", "640x480")
+    make_video(tmp_path / "hd.mkv", "1280x720")
+    make_video(tmp_path / "full.mkv", "1920x1080")
+    make_video(tmp_path / "wide.mkv", "1920x800")
+    result: subprocess.CompletedProcess[str] = check(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert low_lines(result) == ["LOW   hd.mkv  (1280x720)", "LOW   sd.mkv  (640x480)"]
+    assert "checked:                 4" in result.stdout
+
+
+@needs_tools
+def test_custom_minimum(tmp_path: Path) -> None:
+    make_video(tmp_path / "sd.mkv", "640x480")
+    make_video(tmp_path / "hd.mkv", "1280x720")
+    result: subprocess.CompletedProcess[str] = check(tmp_path, "-W", "1280", "-H", "720")
+    assert low_lines(result) == ["LOW   sd.mkv  (640x480)"]
+
+
+@needs_tools
+def test_lists_linked_video_once(tmp_path: Path) -> None:
+    make_video(tmp_path / "a.mkv", "640x480")
+    (tmp_path / "b.mkv").hardlink_to(tmp_path / "a.mkv")
+    (tmp_path / "c.mkv").symlink_to("a.mkv")
+    result: subprocess.CompletedProcess[str] = check(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert low_lines(result) == ["LOW   a.mkv  (640x480)"]
+
+
+@needs_tools
+def test_unreadable_file_fails(tmp_path: Path) -> None:
+    (tmp_path / "bad.mkv").write_text("not a video\n")
+    result: subprocess.CompletedProcess[str] = check(tmp_path)
+    assert result.returncode == 1
+    assert fail_lines(result) == ["FAIL  bad.mkv  (unreadable, probe failed)"]
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "abc", "1.5"])
+def test_rejects_invalid_minimum(tmp_path: Path, value: str) -> None:
+    result: subprocess.CompletedProcess[str] = check(tmp_path, "-W", value)
+    assert result.returncode == 1
+    assert "--min-width needs" in result.stderr
