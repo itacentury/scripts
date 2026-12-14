@@ -1123,12 +1123,14 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         for w in f.warnings:
             print(f"  ⚠ {f.path.name}: {w}")
 
-    main: MediaFile = pick_main(group)
-    if not main.duration or not main.video_duration:  # a partner's is checked by compare()
-        reason = f"duration of '{main.path.name}' unreadable"
+    # The result needs main's duration; compare() rejects the files left out here
+    readable: list[MediaFile] = [f for f in group if f.duration and f.video_duration]
+    if not readable:
+        reason = "duration unreadable in every version"
         print(f"  ✗ {reason}")
         report.append((name, "skipped", reason))
         return
+    main: MediaFile = pick_main(readable)
     print(f"  video from: {main.path.name} ({video_text(main)}), audio ID {main.track}")
     exists: bool = target.exists()
     if exists and not args.overwrite:

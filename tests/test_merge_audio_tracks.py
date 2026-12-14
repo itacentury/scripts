@@ -688,12 +688,25 @@ def run_group(
 PAIR: dict[str, list[str | None]] = {"E - German.mkv": ["ger"], "E - English.mkv": ["eng"]}
 
 
-def test_process_group_skips_unreadable_main_duration(
+def test_process_group_main_not_from_unreadable_duration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Main without a duration: no bogus sync points or "different cut"."""
-    report: m.Report = run_group(tmp_path, monkeypatch, PAIR, make_args(), {"E - German.mkv": 0.0})
-    assert report == [("E", "skipped", "duration of 'E - German.mkv' unreadable")]
+    """The largest file without a duration does not supply the video; it is rejected instead."""
+    files: dict[str, list[str | None]] = {**PAIR, "E - French.mkv": ["fre"]}
+    report: m.Report = run_group(tmp_path, monkeypatch, files, make_args(), {"E - German.mkv": 0.0})
+    assert report == [
+        ("E", "without Deutsch", "duration unreadable"),
+        ("E", "mergeable", "English + Français"),
+    ]
+
+
+def test_process_group_skips_all_durations_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No file with a duration: no bogus sync points or "different cut"."""
+    durations: dict[str, float] = dict.fromkeys(PAIR, 0.0)
+    report: m.Report = run_group(tmp_path, monkeypatch, PAIR, make_args(), durations)
+    assert report == [("E", "skipped", "duration unreadable in every version")]
 
 
 def test_process_group_rejects_unreadable_partner_duration(
