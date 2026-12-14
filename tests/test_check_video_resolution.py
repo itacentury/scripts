@@ -53,6 +53,19 @@ def test_lists_videos_below_minimum(tmp_path: Path) -> None:
 
 
 @needs_tools
+def test_scans_library_named_like_option(tmp_path: Path) -> None:
+    library: Path = tmp_path / "-lib"
+    library.mkdir()
+    make_video(library / "sd.mkv", "640x480")
+    result: subprocess.CompletedProcess[str] = subprocess.run(
+        [str(SCRIPT), "--no-log", "--", "-lib"],
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert result.returncode == 0, result.stderr
+    assert low_lines(result) == ["LOW   sd.mkv  (640x480)"]
+
+
+@needs_tools
 def test_judges_portrait_by_long_and_short_side(tmp_path: Path) -> None:
     make_video(tmp_path / "portrait_hd.mkv", "720x1280")
     make_video(tmp_path / "portrait_full.mkv", "1080x1920")
