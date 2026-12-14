@@ -32,7 +32,8 @@ Steps for each episode/movie:
      named with; their language comes from the track tag, and the best one across all files
      wins: most channels, then the better codec (lossless > DTS/E-AC-3 > AC-3 > others).
      If no audio track of a file is tagged, its best one by the same ranking is taken as its
-     own language, with a warning.
+     own language, with a warning. The language of a version rejected in step 2 or 3 is
+     taken like an extra track, from a tag in the other files.
      Tracks not taken are listed, those in other languages (e.g. rus) with their tag. Every
      partner track keeps its start relative to its own video (an MP4 delay, the leading audio
      of a DVB capture), whatever the container; the result is checked for it.
@@ -68,7 +69,7 @@ import shutil
 import subprocess
 import sys
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
@@ -522,20 +523,17 @@ def best_candidate(found: list[tuple[MediaFile, AudioTrack]]) -> tuple[MediaFile
     return max(found, key=lambda candidate: audio_quality(candidate[1]))
 
 
-def plan_tracks(
-    files: list[MediaFile], rejected: Sequence[MediaFile] = ()
-) -> tuple[list[OutputTrack], list[str]]:
+def plan_tracks(files: list[MediaFile]) -> tuple[list[OutputTrack], list[str]]:
     """
     Picks each file's selected track for its language, plus the best audio track of every other
-    known language across files (main first). The languages of rejected files are not taken.
+    known language across files (main first), including that of a rejected file.
 
     Returns the tracks, ordered by the files' own languages and then by first appearance,
     and notes on the tracks not taken.
     """
     # A file named with a language always supplies it: tags can be wrong (see detect_lang),
-    # so a track tagged with that language in another file must not replace it. If that file
-    # was rejected, such a tag is the least trustworthy, so its language is left out.
-    owners: dict[str, MediaFile] = {f.lang: f for f in [*files, *rejected] if f.lang}
+    # so a track tagged with that language in another file must not replace it.
+    owners: dict[str, MediaFile] = {f.lang: f for f in files if f.lang}
     candidates: dict[str, list[tuple[MediaFile, AudioTrack]]] = {
         f.lang: [] for f in files if f.lang
     }
@@ -550,8 +548,10 @@ def plan_tracks(
                 continue
             owner: MediaFile | None = owners.get(lang)
             if owner is not None and a["id"] != f.track:
-                used: str = f"ID {owner.track} is used" if owner in files else "was not merged"
-                notes.append(f"{f.path.name}: {describe_track(a)} - {owner.path.name} {used}")
+                notes.append(
+                    f"{f.path.name}: {describe_track(a)} - {owner.path.name} ID {owner.track} "
+                    "is used"
+                )
                 continue
             candidates.setdefault(lang, []).append((f, a))
 
@@ -1077,12 +1077,17 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
     if not accepted:
         report.append((name, "skipped", "; ".join(r for _, r in rejected)))
         return
-    for f, reason in rejected:  # partly matching: still report the rest
-        report.append((name, f"without {lang_name(f.lang)}", reason))
     partners: list[MediaFile] = [f for f, _ in accepted]
-    planned, notes = plan_tracks([main, *partners], [f for f, _ in rejected])
+    planned, notes = plan_tracks([main, *partners])
     for note in notes:
         print(f"  note: not taken: {note}")
+    planned_langs: set[str] = {t.lang for t in planned}
+    for f, reason in rejected:  # partly matching: still report the rest
+        status: str = f"without {lang_name(f.lang)}"
+        if f.lang in planned_langs:
+            status = f"{lang_name(f.lang)} from tag"
+            print(f"  note: {lang_name(f.lang)} taken from a track tagged with it instead")
+        report.append((name, status, reason))
     # Shown in the summary too, so they do not scroll past on a library run
     warnings: list[str] = []
     for f in [main, *partners]:
