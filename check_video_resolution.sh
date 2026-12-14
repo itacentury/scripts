@@ -135,9 +135,11 @@ SRC="$(realpath "$1")"
 # All further output also goes to the log file. The logger ignores INT/TERM/HUP, so it
 # still records "Aborted." on Ctrl-C; sed keeps only the final state of \r progress lines.
 # The logger (finish_log, log_sink, the fd-7 lock handshake, the EXIT trap) is copied in
-# reduce_subtitles.sh; keep both identical apart from the log name.
+# reduce_subtitles.sh: the blocks between the "shared logger" markers must stay identical
+# (tests/test_shell_logger.py checks this).
+# >>> shared logger
 logging=0
-# shellcheck disable=SC2329  # invoked via trap EXIT and on_exit
+# shellcheck disable=SC2329  # check_video_resolution.sh calls it only via traps
 finish_log() {   # <exit status>
   (( logging )) || return 0
   echo "=== $(date '+%F %T') end: exit status $1"
@@ -151,12 +153,14 @@ finish_log() {   # <exit status>
   logging=0
 }
 default_log=0
+# <<< shared logger
 if (( ! NO_LOG )); then
   if [[ -z "$LOG_FILE" ]]; then
     default_log=1
     # The PID keeps runs started in the same second from sharing (and deleting) one log.
     LOG_FILE="$(dirname -- "$(realpath -- "$0")")/logs/check_video_resolution_$(date +%F_%H-%M-%S)_$$.log"
   fi
+  # >>> shared logger
   if ! { mkdir -p -- "$(dirname -- "$LOG_FILE")" && : >>"$LOG_FILE"; } 2>/dev/null; then
     (( default_log )) || { echo "Error: cannot write log file '$LOG_FILE'." >&2; exit 1; }
     # The default location may be read-only (system install, other user); not fatal.
@@ -192,6 +196,7 @@ if (( ! NO_LOG )); then
   echo "=== $(date "+%F %T") start: ${cmdline% }"
   echo "Log file: $LOG_FILE"
 fi
+# <<< shared logger
 
 if (( ! NO_LOG && default_log )); then
   # Each run holds a shared lock on its own log until it exits; pruning removes a log only
