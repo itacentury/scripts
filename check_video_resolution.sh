@@ -8,6 +8,8 @@
 # A video counts as large enough if its long side is at least --min-width pixels OR its
 # short side at least --min-height pixels, so wide-screen films (e.g. 1920x800) count as
 # Full HD, and portrait videos (e.g. 720x1280) are judged like their landscape equivalent.
+# Both minimums allow CROP_TOLERANCE percent less, so encodes with borders cropped on both
+# axes (e.g. 1904x800) still count.
 # Only the first real video track is checked; attached pictures (cover art) are ignored.
 # Checked file types: mkv mp4 m4v avi mov wmv ts m2ts webm mpg mpeg flv (any case).
 # Symlinks to video files are checked; symlinked directories are not followed, and broken
@@ -63,11 +65,15 @@ MIN_HEIGHT=1080
 LOG_FILE=""
 NO_LOG=0
 LOG_KEEP=30   # newest default log files kept (current included)
+# Percent a side may fall short of its minimum: encodes often crop a few black pixels on
+# every edge (1920x1080 -> 1904x800), which should not make them count as low.
+CROP_TOLERANCE=5
 
 usage() {
   cat <<EOF
 Usage: $0 [-W N] [-H N] [-L PATH|--no-log] <library_dir>
-  Lists videos whose long side is below --min-width AND short side below --min-height.
+  Lists videos whose long side is below --min-width AND short side below --min-height,
+  each with a tolerance of $CROP_TOLERANCE% for cropped borders.
   -W, --min-width N     minimum width in pixels (default 1920)
   -H, --min-height N    minimum height in pixels (default 1080)
   -L, --log-file PATH   also write all output to PATH (appended); default:
@@ -217,7 +223,7 @@ probe_resolution() {
   jq -r '.streams[0] // empty | "\(.width // 0) \(.height // 0)"' <<< "$json"
 }
 
-echo "Minimum resolution: ${MIN_WIDTH}x${MIN_HEIGHT} (long OR short side is enough)"
+echo "Minimum resolution: ${MIN_WIDTH}x${MIN_HEIGHT} (long OR short side is enough, ${CROP_TOLERANCE}% tolerance)"
 
 checked=0; low=0; failed=0
 
@@ -283,7 +289,8 @@ while IFS= read -r -d '' f; do
 
   long=$(( width > height ? width : height ))
   short=$(( width > height ? height : width ))
-  (( long < MIN_WIDTH && short < MIN_HEIGHT )) || continue
+  (( long * 100 < MIN_WIDTH * (100 - CROP_TOLERANCE)
+     && short * 100 < MIN_HEIGHT * (100 - CROP_TOLERANCE) )) || continue
   echo "LOW   $rel  (${width}x${height})"
   low=$((low + 1))
 done <"$file_list"

@@ -87,3 +87,11 @@ def test_rejects_invalid_minimum(tmp_path: Path, value: str) -> None:
     result: subprocess.CompletedProcess[str] = check(tmp_path, "-W", value)
     assert result.returncode == 1
     assert "--min-width needs" in result.stderr
+
+
+@needs_tools
+def test_tolerates_cropped_borders(tmp_path: Path) -> None:
+    make_video(tmp_path / "cropped.mkv", "1904x800")
+    make_video(tmp_path / "hd.mkv", "1280x720")
+    result: subprocess.CompletedProcess[str] = check(tmp_path)
+    assert low_lines(result) == ["LOW   hd.mkv  (1280x720)"]
