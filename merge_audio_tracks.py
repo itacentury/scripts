@@ -448,8 +448,8 @@ class MediaFile:
             if any(abs(start - v_start) >= 0.001 for start in starts):  # else nothing is lost
                 self.delay_error = (
                     f"audio start not readable (ffprobe lists {len(ff_audio)}, mkvmerge "
-                    f"{len(self.audio)} audio tracks) - a track not starting with the video "
-                    "stays out of sync"
+                    f"{len(self.audio)} audio tracks) - the merge stops if a track does not "
+                    "start with the video"
                 )
             starts = [v_start] * len(self.audio)
         for a, start in zip(self.audio, starts, strict=True):
@@ -854,10 +854,14 @@ def check_starts(part: Path, ordered: list[OutputTrack]) -> str | None:
         expected: float = 0.0 - v_start if cut else t.start  # 0.0 - : never -0.000 in messages
         if t.from_main or abs(start - expected) <= START_TOLERANCE:
             continue
+        error: str = f"{lang_name(t.lang)} starts at {start:.3f} s, expected {expected:.3f} s"
+        # With a delay_error, ffprobe and mkvmerge list different audio tracks: no index
+        if not cut or t.file.delay_error:
+            return error
         # ffprobe lists the audio tracks in mkvmerge's order, as audio_starts relies on too
         index: int = next(n for n, a in enumerate(t.file.audio) if a["id"] == t.track_id)
-        if not cut or not 0 <= start - expected <= first_packet_duration(t.file.path, index):
-            return f"{lang_name(t.lang)} starts at {start:.3f} s, expected {expected:.3f} s"
+        if not 0 <= start - expected <= first_packet_duration(t.file.path, index):
+            return error
     return None
 
 

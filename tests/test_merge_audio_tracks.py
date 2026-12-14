@@ -818,6 +818,31 @@ def test_check_starts(
     assert m.check_starts(Path("result.mkv"), ordered) == expected
 
 
+def test_check_starts_unreadable_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without matching audio streams, the one-frame allowance would come from the wrong one."""
+    main: m.MediaFile = fake_media(Path("M - German.mkv"), ["ger"])
+    partner: m.MediaFile = fake_media(Path("M - English.ts"), ["eng"])
+    partner.lang = "eng"
+    partner.delay_error = "audio start not readable"
+    streams: list[dict[str, str]] = [
+        {"codec_type": "video", "start_time": "0.000"},
+        {"codec_type": "audio", "start_time": "0.000"},
+        {"codec_type": "audio", "start_time": "0.080"},
+    ]
+    monkeypatch.setattr(m, "run_json", lambda cmd: {"streams": streams})
+
+    def no_packet_read(path: Path, index: int) -> float:
+        raise AssertionError("the stream index does not match")
+
+    monkeypatch.setattr(m, "first_packet_duration", no_packet_read)
+    ordered: list[m.OutputTrack] = [
+        m.OutputTrack(main, True, 1, "ger", 0, 0.0),
+        m.OutputTrack(partner, False, 1, "eng", -100, -0.1),
+    ]
+    result: str | None = m.check_starts(Path("result.mkv"), ordered)
+    assert result == "English starts at 0.080 s, expected 0.000 s"
+
+
 def audio_track(
     track_id: int,
     lang: str | None,
