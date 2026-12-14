@@ -7,7 +7,7 @@ import tomllib
 from collections.abc import Callable
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import numpy as np
 import pytest
@@ -106,6 +106,9 @@ def test_match_clip_rejects_unrelated_content() -> None:
 def test_judge_offsets_unclear_small_offset(offsets: list[float]) -> None:
     """Disagreeing points around 1-2 frames: not corrected, but flagged."""
     points: str = f"{len(offsets)}/5 points"
+    ok: bool
+    offset: float | None
+    info: str
     ok, offset, info = m.judge_offsets(offsets, 0.04, points)
     assert (ok, offset) == (True, None)
     assert info.startswith(f"⚠ offset unclear ({points}, ")
@@ -121,6 +124,9 @@ def test_judge_offsets_in_sync() -> None:
 
 
 def test_judge_offsets_corrects_large_disagreeing_offset() -> None:
+    ok: bool
+    offset: float | None
+    info: str
     ok, offset, info = m.judge_offsets([0.12, 0.12, 0.08], 0.04, "3/5 points")
     assert ok
     assert offset == pytest.approx(0.12)
@@ -128,6 +134,9 @@ def test_judge_offsets_corrects_large_disagreeing_offset() -> None:
 
 
 def test_judge_offsets_corrects_agreeing_points() -> None:
+    ok: bool
+    offset: float | None
+    info: str
     ok, offset, info = m.judge_offsets([0.08] * 4, 0.04, "4/5 points")
     assert ok
     assert offset == pytest.approx(0.08)
@@ -135,6 +144,9 @@ def test_judge_offsets_corrects_agreeing_points() -> None:
 
 
 def test_judge_offsets_rejects_varying_offset() -> None:
+    ok: bool
+    offset: float | None
+    info: str
     ok, offset, info = m.judge_offsets([0.0, 0.0, 0.5], 0.04, "3/5 points")
     assert (ok, offset) == (False, None)
     assert info.startswith("offset varies")
@@ -259,6 +271,9 @@ def test_measure_offset_sign(tmp_path: Path, fps: str, partner_ext: str) -> None
     other_path: Path = tmp_path / f"M - English{partner_ext}"
     make_video(main_path, audio_lead=0.023, fps=fps)
     make_video(other_path, skip_frames=5, fps=fps)  # shows every frame 5 frames earlier
+    ok: bool
+    offset: float | None
+    info: str
     ok, offset, info = m.measure_offset(m.MediaFile(main_path), m.MediaFile(other_path))
     assert ok, info
     assert offset == pytest.approx(-5 / float(Fraction(fps)), abs=1e-6)
@@ -273,6 +288,9 @@ def test_measure_offset_finds_offset_beyond_search(tmp_path: Path) -> None:
     assert extra > m.SYNC_SEARCH
     make_video(main_path, skip_frames=extra * FPS, length=LENGTH - extra)
     make_video(other_path)  # shows every frame 4 s later and is 4 s longer
+    ok: bool
+    offset: float | None
+    info: str
     ok, offset, info = m.measure_offset(m.MediaFile(main_path), m.MediaFile(other_path))
     assert ok, info
     assert offset == pytest.approx(extra, abs=1e-6), info
@@ -286,6 +304,9 @@ def test_measure_offset_in_sync_23976(tmp_path: Path, partner_ext: str) -> None:
     other_path: Path = tmp_path / f"M - English{partner_ext}"
     make_video(main_path, audio_lead=0.023, fps="24000/1001")
     make_video(other_path, fps="24000/1001")
+    ok: bool
+    offset: float | None
+    info: str
     ok, offset, info = m.measure_offset(m.MediaFile(main_path), m.MediaFile(other_path))
     assert ok, info
     assert offset == 0.0, info
@@ -304,7 +325,12 @@ def test_measure_offset_ts_late_start(
     shift: list[str] = [] if ts_offset is None else ["-output_ts_offset", str(ts_offset)]
     ffmpeg("-i", str(mkv), "-map", "0", "-c", "copy", *shift, str(ts))
     assert min(stream_starts(ts)) > 1.0  # ffmpeg's TS muxer starts late even without an offset
+    main: Path
+    other: Path
     main, other = (ts, mkv) if ts_is_main else (mkv, ts)
+    ok: bool
+    offset: float | None
+    info: str
     ok, offset, info = m.measure_offset(m.MediaFile(main), m.MediaFile(other))
     assert ok, info
     assert offset == 0.0, info
@@ -322,6 +348,8 @@ def test_mp4_partner_keeps_audio_delay(tmp_path: Path) -> None:
         "-map", "0", "-map", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
         str(partner),
     )  # fmt: skip
+    video_start: float
+    audio_start: float
     video_start, audio_start = stream_starts(partner)
     assert audio_start - video_start > 0.4
 
@@ -333,6 +361,7 @@ def test_mp4_partner_keeps_audio_delay(tmp_path: Path) -> None:
         text=True,
     )
     assert r.returncode == 0, r.stdout + r.stderr
+    english: float
     _, english, _ = stream_starts(out / "M.mkv")  # video, English (default), Deutsch
     assert english == pytest.approx(audio_start - video_start, abs=0.002)
 
@@ -388,6 +417,7 @@ def test_alac_partner_start_within_one_frame(tmp_path: Path) -> None:
         text=True,
     )
     assert (out / "M.mkv").exists(), r.stdout + r.stderr
+    english: float
     _, english, _ = stream_starts(out / "M.mkv")
     assert m.START_TOLERANCE < english <= 0.093  # only the one-frame allowance accepts it
 
@@ -406,6 +436,9 @@ def test_partner_extra_track_kept_in_sync(tmp_path: Path) -> None:
         "-c:a", "aac", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=fre",
         str(src / "M - English.mp4"),
     )  # fmt: skip
+    video_start: float
+    eng_start: float
+    fre_start: float
     video_start, eng_start, fre_start = stream_starts(src / "M - English.mp4")
 
     out: Path = tmp_path / "out"
@@ -423,6 +456,9 @@ def test_partner_extra_track_kept_in_sync(tmp_path: Path) -> None:
         if t["type"] == "audio"
     ]
     assert langs == ["eng", "ger", "fre"]
+    english: float
+    german: float
+    french: float
     _, english, german, french = stream_starts(out / "M.mkv")
     assert english == pytest.approx(eng_start - video_start, abs=0.002)
     assert german == pytest.approx(0.0, abs=m.START_TOLERANCE)
@@ -457,6 +493,9 @@ def test_partner_start_relative_to_video(
     )
     assert r.returncode == 0, r.stdout + r.stderr
     assert (out / "M.mkv").exists(), r.stdout + r.stderr
+    video: float
+    english: float
+    german: float
     video, english, german = stream_starts(out / "M.mkv")
     assert english - video == pytest.approx(-partner_lead, abs=m.START_TOLERANCE)
     assert german - video == pytest.approx(-main_lead, abs=m.START_TOLERANCE)
@@ -833,6 +872,8 @@ def test_process_group_skips(
 def test_compare(fps: Fraction, duration: float, tolerance: float, ok: bool, text: str) -> None:
     main: m.MediaFile = fake_media(Path("M - German.mkv"), ["ger"])
     other: m.MediaFile = fake_media(Path("M - English.mkv"), ["eng"], fps=fps, duration=duration)
+    result_ok: bool
+    info: str
     result_ok, info = m.compare(main, other, tolerance)
     assert result_ok == ok
     assert text in info
@@ -1025,6 +1066,8 @@ def test_plan_tracks(
     expected: list[tuple[str, int, str]],
     note: str | None,
 ) -> None:
+    tracks: list[m.OutputTrack]
+    notes: list[str]
     tracks, notes = m.plan_tracks(planned_files(main_audio, partner_audio))
     assert [(t.file.path.name, t.track_id, t.lang) for t in tracks] == expected
     assert [t.from_main for t in tracks] == [t.file.path.name == "E - English.mkv" for t in tracks]
@@ -1050,6 +1093,8 @@ def test_plan_tracks_partner_sync(
     Every partner track starts at its own start minus the partner's video offset, relative to
     main's video; --sync moves it there from where mkvmerge puts it.
     """
+    main: m.MediaFile
+    partner: m.MediaFile
     main, partner = planned_files(
         [audio_track(1, "eng")], [audio_track(1, "ger"), audio_track(2, "fre")]
     )
@@ -1057,6 +1102,7 @@ def test_plan_tracks_partner_sync(
     partner.offset = 0.1
     partner.audio_starts = {1: 0.5, 2: 0.3}
     partner.audio_mux_starts = {1: mux_starts[0], 2: mux_starts[1]}
+    tracks: list[m.OutputTrack]
     tracks, _ = m.plan_tracks([main, partner])
     assert [(t.lang, t.start) for t in tracks] == [
         ("eng", 0.0),
@@ -1068,7 +1114,10 @@ def test_plan_tracks_partner_sync(
 
 def test_plan_tracks_rejected_language_from_tag() -> None:
     """Without its (rejected) German file, German comes from main's track tagged with it."""
+    main: m.MediaFile
     main, _ = planned_files([audio_track(1, "eng"), audio_track(2, "ger")], [])
+    tracks: list[m.OutputTrack]
+    notes: list[str]
     tracks, notes = m.plan_tracks([main])
     assert [(t.track_id, t.lang, t.from_main) for t in tracks] == [
         (1, "eng", True),
@@ -1079,10 +1128,15 @@ def test_plan_tracks_rejected_language_from_tag() -> None:
 
 def test_merge_command_default_lang_first() -> None:
     """The --default-lang track comes first and is the default, wherever it comes from."""
+    main: m.MediaFile
+    partner: m.MediaFile
     main, partner = planned_files(
         [audio_track(1, "eng")], [audio_track(1, "ger"), audio_track(2, "fre")]
     )
+    tracks: list[m.OutputTrack]
     tracks, _ = m.plan_tracks([main, partner])
+    cmd: list[str]
+    ordered: list[m.OutputTrack]
     cmd, ordered = m.merge_command(main, tracks, Path("E.mkv.part"), "ger")
     assert [t.lang for t in ordered] == ["ger", "eng", "fre"]
     assert cmd[:5] == ["mkvmerge", "-o", "E.mkv.part", "-a", "1"]
@@ -1114,6 +1168,8 @@ def test_open_log_disabled() -> None:
 def test_open_log_explicit_path(tmp_path: Path) -> None:
     args: m.Args = make_args()
     args.log_file = str(tmp_path / "sub" / "run.log")
+    log: TextIO | None
+    path: Path | None
     log, path = m.open_log(args)
     assert log is not None
     log.close()
