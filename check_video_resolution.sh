@@ -13,7 +13,8 @@
 # symlinks are skipped.
 # Output, one line per file, paths relative to <library_dir>:
 #   LOW   <file>  (<width>x<height>)       below the minimum (stdout)
-#   FAIL  <file>  (<reason>)               unreadable or without a video track (stderr)
+#   FAIL  <file>  (<reason>)               unreadable, no video track, or a video track of
+#                                          unknown resolution (stderr)
 # Messages from probing a file are printed as "note: <file>: <message>".
 #
 # Usage:
@@ -203,12 +204,13 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 # Prints "<width> <height>" of the first video track of $1 that is not an attached picture
-# ("V" instead of "v"), or nothing if there is none.
+# ("V" instead of "v"), or nothing if there is none. A dimension ffprobe cannot read
+# (damaged or unsupported stream) is printed as 0.
 probe_resolution() {
   local json
   json="$(ffprobe -v error -select_streams V:0 -show_entries stream=width,height \
                   -of json "$1" </dev/null)" || return 1
-  jq -r '.streams[0] // empty | "\(.width // "") \(.height // "")"' <<< "$json"
+  jq -r '.streams[0] // empty | "\(.width // 0) \(.height // 0)"' <<< "$json"
 }
 
 echo "Minimum resolution: ${MIN_WIDTH}x${MIN_HEIGHT} (width OR height is enough)"
@@ -241,9 +243,14 @@ while IFS= read -r -d '' f; do
     continue
   fi
 
+  if [[ -z "$resolution" ]]; then
+    echo "FAIL  $rel  (no video track)" >&2
+    failed=$((failed + 1))
+    continue
+  fi
   read -r width height <<< "$resolution"
   if [[ ! "$width" =~ ^[1-9][0-9]*$ || ! "$height" =~ ^[1-9][0-9]*$ ]]; then
-    echo "FAIL  $rel  (no video track)" >&2
+    echo "FAIL  $rel  (video track of unknown resolution)" >&2
     failed=$((failed + 1))
     continue
   fi
