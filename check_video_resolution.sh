@@ -23,15 +23,17 @@
 #   FAIL  <file>  (<reason>)               unreadable, no video track, a video track of
 #                                          unknown resolution, or a symlink whose target
 #                                          cannot be reached (stderr)
-# Messages from probing a file are printed as "note: <file>: <message>". Control characters
-# in names (e.g. a newline) are printed as "?".
+# Messages from probing a file are printed as "note: <file>: <message>" (stderr) before its
+# FAIL line; with -v also for files that were read fine (e.g. a missing chapter track).
+# Control characters in names (e.g. a newline) are printed as "?".
 #
 # Usage:
-#   ./check_video_resolution.sh [-W N] [-H N] [-L PATH|--no-log] <library_dir>
+#   ./check_video_resolution.sh [-W N] [-H N] [-v] [-L PATH|--no-log] <library_dir>
 #
 # Options:
 #   -W, --min-width N     minimum long side in pixels (default 1920, at most 999999)
 #   -H, --min-height N    minimum short side in pixels (default 1080, at most 999999)
+#   -v, --verbose         print probe messages for every file, not only for failed ones
 #   -L, --log-file PATH   also write all output to PATH (appended)
 #                         default: logs/check_video_resolution_<date>_<time>_<pid>.log
 #                         next to this script (the newest LOG_KEEP logs are kept, see -h;
@@ -67,6 +69,7 @@ fi
 
 MIN_WIDTH=1920
 MIN_HEIGHT=1080
+VERBOSE=0
 LOG_FILE=""
 NO_LOG=0
 LOG_KEEP=30   # newest default log files kept (current included)
@@ -76,12 +79,13 @@ CROP_TOLERANCE=5
 
 usage() {
   cat <<EOF
-Usage: $0 [-W N] [-H N] [-L PATH|--no-log] <library_dir>
+Usage: $0 [-W N] [-H N] [-v] [-L PATH|--no-log] <library_dir>
   Lists videos whose long side is below --min-width AND short side below --min-height,
   each with a tolerance of $CROP_TOLERANCE% for cropped borders. The larger value always
   applies to the long side, so -W 1080 -H 1920 equals -W 1920 -H 1080.
   -W, --min-width N     minimum long side in pixels (default 1920)
   -H, --min-height N    minimum short side in pixels (default 1080)
+  -v, --verbose         print probe messages for every file, not only for failed ones
   -L, --log-file PATH   also write all output to PATH (appended); default:
                         logs/check_video_resolution_<date>_<time>_<pid>.log next to this
                         script (newest $LOG_KEEP logs kept; not writable = warning, no log);
@@ -102,6 +106,7 @@ while (( $# )); do
       (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
       MIN_HEIGHT="$2"; shift 2 ;;
     --min-height=*) MIN_HEIGHT="${1#*=}"; shift ;;
+    -v|--verbose) VERBOSE=1; shift ;;
     -L|--log-file)
       (( $# >= 2 )) || { echo "Error: $1 needs an argument." >&2; usage >&2; exit 1; }
       LOG_FILE="$2"; NO_LOG=0; shift 2 ;;
@@ -306,25 +311,26 @@ while IFS= read -r -d '' f; do
   resolution="$(probe_resolution "$f" 2>"$probe_err")" || probe_rc=$?
   messages="$(<"$probe_err")"
   messages="${messages//"$f: "/}"
-  if [[ -n "$messages" ]]; then
+  reason=""
+  if (( probe_rc != 0 )); then
+    reason="unreadable, probe failed"
+  elif [[ -z "$resolution" ]]; then
+    reason="no video track"
+  else
+    read -r width height <<< "$resolution"
+    if [[ ! "$width" =~ ^[1-9][0-9]*$ || ! "$height" =~ ^[1-9][0-9]*$ ]]; then
+      reason="video track of unknown resolution"
+    fi
+  fi
+  # ffprobe also reports harmless stream errors (e.g. a missing chapter track) of files it
+  # reads fine; by default they are shown only to explain a FAIL.
+  if [[ -n "$messages" ]] && { (( VERBOSE )) || [[ -n "$reason" ]]; }; then
     while IFS= read -r line; do
       echo "      note: $rel: $line" >&2
     done <<< "$messages"
   fi
-  if (( probe_rc != 0 )); then
-    echo "FAIL  $rel  (unreadable, probe failed)" >&2
-    failed=$((failed + 1))
-    continue
-  fi
-
-  if [[ -z "$resolution" ]]; then
-    echo "FAIL  $rel  (no video track)" >&2
-    failed=$((failed + 1))
-    continue
-  fi
-  read -r width height <<< "$resolution"
-  if [[ ! "$width" =~ ^[1-9][0-9]*$ || ! "$height" =~ ^[1-9][0-9]*$ ]]; then
-    echo "FAIL  $rel  (video track of unknown resolution)" >&2
+  if [[ -n "$reason" ]]; then
+    echo "FAIL  $rel  ($reason)" >&2
     failed=$((failed + 1))
     continue
   fi

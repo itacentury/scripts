@@ -170,6 +170,36 @@ def test_keeps_one_line_per_file(tmp_path: Path) -> None:
 
 
 @needs_tools
+def test_notes_of_readable_file_only_with_verbose(tmp_path: Path) -> None:
+    """A broken cover picture makes ffprobe complain, but the video track is still read."""
+    work: Path = tmp_path / "work"
+    work.mkdir()
+    library: Path = tmp_path / "lib"
+    library.mkdir()
+    make_video(work / "plain.mkv", "640x480")
+    cover: Path = work / "cover.jpg"
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64", "-frames:v", "1",
+         str(cover)],
+        check=True,
+    )  # fmt: skip
+    cover.write_bytes(cover.read_bytes()[:200])
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-i", str(work / "plain.mkv"), "-attach", str(cover),
+         "-metadata:s:t", "mimetype=image/jpeg", "-c", "copy", str(library / "cover.mkv")],
+        check=True,
+    )  # fmt: skip
+    quiet: subprocess.CompletedProcess[str] = check(library)
+    assert quiet.returncode == 0, quiet.stderr
+    assert low_lines(quiet) == ["LOW   cover.mkv  (640x480)"]
+    assert "note:" not in quiet.stderr
+    verbose: subprocess.CompletedProcess[str] = check(library, "-v")
+    assert verbose.returncode == 0, verbose.stderr
+    assert low_lines(verbose) == ["LOW   cover.mkv  (640x480)"]
+    assert "      note: cover.mkv: " in verbose.stderr
+
+
+@needs_tools
 def test_pruning_keeps_logs_in_use(tmp_path: Path) -> None:
     """Logs beyond LOG_KEEP are pruned, except one whose run still holds it."""
     script: Path = tmp_path / "bin" / SCRIPT.name
