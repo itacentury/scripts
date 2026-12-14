@@ -391,11 +391,12 @@ class MediaFile:
         v: dict[str, Any] = video[0] if video else {}
         self.video_start = float(v.get("start_time") or 0)
         self.seek_shift = self.video_start - float(ff.get("format", {}).get("start_time") or 0)
+        formats: list[str] = str(ff.get("format", {}).get("format_name", "")).split(",")
         # Matroska streams have no duration (their DURATION tag is the end with ffmpeg, the
-        # span with mkvmerge); there the container's end minus the video start is used.
-        self.video_duration = float(v.get("duration") or 0) or max(
-            self.duration - self.seek_shift, 0.0
-        )
+        # span with mkvmerge); there the container's end minus the video start is used. Its
+        # format duration is that end, elsewhere the span from the container's start.
+        until_video: float = self.video_start if "matroska" in formats else self.seek_shift
+        self.video_duration = float(v.get("duration") or 0) or max(self.duration - until_video, 0.0)
         self.width = v.get("width", 0)
         self.height = v.get("height", 0)
         self.video_codec = str(v.get("codec_name") or "")
@@ -432,7 +433,6 @@ class MediaFile:
         # from its earliest stream (of all, selected or not), and MP4/MOV audio muxed without
         # its video (-D) starts at 0. ffprobe's format name is used: mkvmerge's container type
         # string differs by version.
-        formats: list[str] = str(ff.get("format", {}).get("format_name", "")).split(",")
         origin: float = float(ff.get("format", {}).get("start_time") or 0)
         if "mpegts" not in formats:
             origin = 0.0

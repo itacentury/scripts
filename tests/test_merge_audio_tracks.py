@@ -448,6 +448,17 @@ def test_video_duration_ignores_leading_audio(tmp_path: Path, ext: str) -> None:
     assert f.video_duration == pytest.approx(LENGTH, abs=0.1)
 
 
+@needs_tools
+def test_video_duration_ignores_late_start(tmp_path: Path) -> None:
+    """Matroska's duration is its end timestamp: streams that all start late do not count."""
+    src: Path = tmp_path / "src.mkv"
+    path: Path = tmp_path / "M - English.mkv"
+    make_video(src)
+    ffmpeg("-i", str(src), "-map", "0", "-c", "copy", "-output_ts_offset", "1.5", str(path))
+    assert min(stream_starts(path)) > 1.4
+    assert m.MediaFile(path).video_duration == pytest.approx(LENGTH, abs=0.1)
+
+
 # Tests below need no external tools: MediaFile is replaced by fakes.
 
 
