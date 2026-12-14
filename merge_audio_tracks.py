@@ -14,7 +14,8 @@ Expected naming (language as a suffix after " - "):
 
 Steps for each episode/movie:
   1. Analysis with ffprobe (frame rate, duration, resolution) and mkvmerge -J (track IDs, languages)
-  2. Check whether the versions match (same frame rate, duration difference < tolerance)
+  2. Check whether the versions match (same frame rate, video durations differ < tolerance;
+     a stream starting before the video does not count)
   3. Frame check: small grayscale frames around several points in time are compared to measure
      the video offset of each partner. A constant offset is corrected with mkvmerge --sync,
      a varying one means a different cut. The search covers the duration difference, so with
@@ -337,7 +338,8 @@ class MediaFile:
     video_mux_start: float  # where mkvmerge puts the video when this file is the main one
     delay_error: str | None  # why audio_starts could not be read
     seek_shift: float  # video start minus container start: -ss counts from the latter
-    duration: float
+    duration: float  # of the container: counts leading or trailing streams
+    video_duration: float  # span of the video stream, compared between versions
     width: int
     height: int
     video_codec: str  # ffprobe codec_name, '' if unknown
@@ -366,7 +368,7 @@ class MediaFile:
                 "json",
                 "-show_entries",
                 "format=duration,format_name,start_time:stream=index,codec_type,codec_name,width,"
-                "height,r_frame_rate,avg_frame_rate,start_time,bit_rate:stream_tags=BPS,BPS-eng"
+                "height,r_frame_rate,avg_frame_rate,start_time,duration,bit_rate:stream_tags=BPS,BPS-eng"
                 ":stream_disposition=attached_pic",
                 str(path),
             ]
@@ -380,6 +382,11 @@ class MediaFile:
         v: dict[str, Any] = video[0] if video else {}
         self.seek_shift = float(v.get("start_time") or 0) - float(
             ff.get("format", {}).get("start_time") or 0
+        )
+        # Matroska streams have no duration (their DURATION tag is the end with ffmpeg, the
+        # span with mkvmerge); there the container's end minus the video start is used.
+        self.video_duration = float(v.get("duration") or 0) or max(
+            self.duration - self.seek_shift, 0.0
         )
         self.width = v.get("width", 0)
         self.height = v.get("height", 0)
@@ -595,8 +602,8 @@ def pick_main(group: list[MediaFile]) -> MediaFile:
     scores: dict[MediaFile, float] = video_scores(candidates)
     best: float = max(scores.values())
     candidates = [f for f in candidates if scores[f] >= best * (1 - QUALITY_MARGIN)]
-    longest: float = max(f.duration for f in candidates)
-    candidates = [f for f in candidates if f.duration > longest - MAIN_LONGER_MARGIN]
+    longest: float = max(f.video_duration for f in candidates)
+    candidates = [f for f in candidates if f.video_duration > longest - MAIN_LONGER_MARGIN]
     return max(candidates, key=scores.__getitem__)
 
 
@@ -615,14 +622,14 @@ def compare(main: MediaFile, other: MediaFile, tolerance: float) -> tuple[bool, 
     if not main.fps or not other.fps:
         return False, "frame rate not readable"
     if not any(abs(float(a) - float(b)) <= 0.01 for a in main.rates for b in other.rates):
-        ratio: float = main.duration / other.duration if other.duration else 0
+        ratio: float = main.video_duration / other.video_duration if other.video_duration else 0
         hint: str = (
             " - probably PAL speedup, audio would have to be stretched"
             if abs(ratio - float(other.fps / main.fps)) < 0.003
             else ""
         )
         return False, f"frame rate {fps_text(other.fps)} instead of {fps_text(main.fps)}{hint}"
-    diff: float = other.duration - main.duration
+    diff: float = other.video_duration - main.video_duration
     if abs(diff) > tolerance:
         return False, (
             f"duration differs by {diff:+.1f} s ({diff / 60:+.1f} min) - probably a different cut"
@@ -687,7 +694,7 @@ def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | Non
     frame: float = 1 / float(fps)
     # Extra content (a logo, an intro, longer credits) at the start, in the middle or at the end
     # puts the true offset between 0 and the duration difference, so search all of that range.
-    diff: float = other.duration - main.duration
+    diff: float = other.video_duration - main.video_duration
     n_before: int = round((SYNC_SEARCH + max(-diff, 0)) * fps)
     after: float = SYNC_SEARCH + max(diff, 0)
     offsets: list[float] = []
@@ -697,7 +704,7 @@ def measure_offset(main: MediaFile, other: MediaFile) -> tuple[bool, float | Non
         # frame before a frame: the decoded frames then do not depend on how the seek and the
         # fps filter treat frames near the start, nor on ms-rounded timestamps, and the window
         # has the same phase as the clip.
-        i: int = max(round(p * main.duration * fps), 1)
+        i: int = max(round(p * main.video_duration * fps), 1)
         t: float = (i - 0.25) * frame
         # Near the file start, start is a quarter frame below 0. ffmpeg accepts that, and
         # clamping it to 0 would move the window off main's frame grid.
@@ -995,7 +1002,7 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         print(
             f"  {f.path.name}\n"
             f"     language: {f.lang or '?':4}  {f.width}x{f.height}  "
-            f"{fps_text(f.fps)} fps  {f.duration:.2f} s  audio: {tracks}"
+            f"{fps_text(f.fps)} fps  {f.video_duration:.2f} s  audio: {tracks}"
         )
 
     reason: str
@@ -1212,7 +1219,7 @@ def parse_args() -> Args:
         type=non_negative_float,
         default=1.0,
         metavar="SEC",
-        help="allowed duration difference in seconds (default: 1.0)",
+        help="allowed difference of the video durations in seconds (default: 1.0)",
     )
     ap.add_argument(
         "--no-frame-check",

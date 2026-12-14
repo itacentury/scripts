@@ -418,6 +418,17 @@ def test_partner_start_relative_to_video(
     assert german - video == pytest.approx(-main_lead, abs=m.START_TOLERANCE)
 
 
+@needs_tools
+@pytest.mark.parametrize("ext", [".mkv", ".ts"])
+def test_video_duration_ignores_leading_audio(tmp_path: Path, ext: str) -> None:
+    """Audio starting 1 s before the video lengthens the container, not the video."""
+    path: Path = tmp_path / f"M - English{ext}"
+    make_video(path, audio_lead=1.0)
+    f: m.MediaFile = m.MediaFile(path)
+    assert f.duration > LENGTH + 0.9
+    assert f.video_duration == pytest.approx(LENGTH, abs=0.1)
+
+
 # Tests below need no external tools: MediaFile is replaced by fakes.
 
 
@@ -443,6 +454,7 @@ def fake_media(  # noqa: PLR0913 - one knob per MediaFile property the tests var
     f.video_mux_start = 0.0
     f.seek_shift = 0.0
     f.duration = duration
+    f.video_duration = duration
     f.width = width
     f.height = width * 9 // 16
     f.video_codec = codec
@@ -522,6 +534,15 @@ def test_pick_main_without_video_bitrate_uses_size(tmp_path: Path) -> None:
     small: m.MediaFile = fake_media(tmp_path / "M - German.mkv", ["ger"], bitrate=50e6)
     large: m.MediaFile = fake_media(tmp_path / "M - English.mkv", ["eng"], bitrate=None)
     assert m.pick_main([small, large]) is large
+
+
+def test_leading_stream_neither_longer_nor_different_cut(tmp_path: Path) -> None:
+    """Only the video durations count: 1.1 s of leading audio is no extra content."""
+    better: m.MediaFile = fake_media(tmp_path / "M - German.mkv", ["ger"], bitrate=5.5e6)
+    leading: m.MediaFile = fake_media(tmp_path / "M - English.mkv", ["eng"], bitrate=5e6)
+    leading.duration += 1.1
+    assert m.pick_main([better, leading]) is better
+    assert m.compare(better, leading, 1.0) == (True, "duration difference +0.00 s")
 
 
 def make_args(dry_run: bool = True, overwrite: bool = False) -> m.Args:
