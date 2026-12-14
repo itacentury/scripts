@@ -95,3 +95,18 @@ def test_tolerates_cropped_borders(tmp_path: Path) -> None:
     make_video(tmp_path / "hd.mkv", "1280x720")
     result: subprocess.CompletedProcess[str] = check(tmp_path)
     assert low_lines(result) == ["LOW   hd.mkv  (1280x720)"]
+
+
+@needs_tools
+def test_reports_broken_symlinks_and_loops(tmp_path: Path) -> None:
+    make_video(tmp_path / "ok.mkv", "1920x1080")
+    (tmp_path / "broken.mkv").symlink_to("missing.mkv")
+    (tmp_path / "loop1.mkv").symlink_to("loop2.mkv")
+    (tmp_path / "loop2.mkv").symlink_to("loop1.mkv")
+    result: subprocess.CompletedProcess[str] = check(tmp_path)
+    assert result.returncode == 1
+    assert fail_lines(result) == [
+        f"FAIL  {name}  (broken symlink or symlink loop)"
+        for name in ("broken.mkv", "loop1.mkv", "loop2.mkv")
+    ]
+    assert "failed:                  3" in result.stdout

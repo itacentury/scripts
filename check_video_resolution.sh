@@ -13,12 +13,13 @@
 # Only the first real video track is checked; attached pictures (cover art) are ignored.
 # Checked file types: mkv mp4 m4v avi mov wmv ts m2ts webm mpg mpeg flv (any case).
 # Symlinks to video files are checked; symlinked directories are not followed, and broken
-# symlinks and symlink loops are skipped. A symlink or hard link to a video that is already
+# symlinks and symlink loops are reported as FAIL. A symlink or hard link to a video already
 # listed (same device and inode) is skipped, so each video appears once.
 # Output, one line per file, paths relative to <library_dir>:
 #   LOW   <file>  (<width>x<height>)       below the minimum (stdout)
-#   FAIL  <file>  (<reason>)               unreadable, no video track, or a video track of
-#                                          unknown resolution (stderr)
+#   FAIL  <file>  (<reason>)               unreadable, no video track, a video track of
+#                                          unknown resolution, or a broken symlink or
+#                                          symlink loop (stderr)
 # Messages from probing a file are printed as "note: <file>: <message>".
 #
 # Usage:
@@ -231,7 +232,7 @@ checked=0; low=0; failed=0
 # Listed completely first, so a find error is known before the summary.
 find_ok=1
 # -type l, not -xtype f: find (< 4.10) reports a symlink loop as an error; the loop below
-# skips links that do not resolve to a file.
+# reports broken links and loops itself and skips links to anything but a file.
 find "$SRC" \( -type f -o -type l \) \( \
        -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' -o \
        -iname '*.avi' -o -iname '*.mov' -o -iname '*.wmv' -o \
@@ -252,6 +253,13 @@ while IFS= read -r -d '' f; do
 done <"$file_list"
 
 while IFS= read -r -d '' f; do
+  rel="${f#"$SRC"/}"
+  if [[ -L "$f" && ! -e "$f" ]]; then
+    echo "FAIL  $rel  (broken symlink or symlink loop)" >&2
+    checked=$((checked + 1))
+    failed=$((failed + 1))
+    continue
+  fi
   [[ -f "$f" ]] || continue
   if [[ -L "$f" ]]; then
     id="$(stat -L -c '%d:%i' -- "$f" 2>/dev/null)" || continue
@@ -260,7 +268,6 @@ while IFS= read -r -d '' f; do
   elif [[ -n "${id_of[$f]+x}" && "${owner[${id_of[$f]}]}" != "$f" ]]; then
     continue
   fi
-  rel="${f#"$SRC"/}"
   checked=$((checked + 1))
 
   # Probe into a variable first: a process substitution would hide the exit status.
