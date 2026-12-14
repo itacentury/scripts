@@ -12,14 +12,15 @@
 # axes (e.g. 1904x800) still count.
 # Only the first real video track is checked; attached pictures (cover art) are ignored.
 # Checked file types: mkv mp4 m4v avi mov wmv ts m2ts webm mpg mpeg flv (any case).
-# Symlinks to video files are checked; symlinked directories are not followed, and broken
-# symlinks and symlink loops are reported as FAIL. A symlink or hard link to a video already
-# listed (same device and inode) is skipped, so each video appears once.
+# Symlinks to video files are checked; symlinked directories are not followed. A symlink
+# whose target cannot be reached is reported as FAIL with the cause: broken symlink, symlink
+# loop, or e.g. no permission to enter the target's folder. A symlink or hard link to a video
+# already listed (same device and inode) is skipped, so each video appears once.
 # Output, one line per file, paths relative to <library_dir>:
 #   LOW   <file>  (<width>x<height>)       below the minimum (stdout)
 #   FAIL  <file>  (<reason>)               unreadable, no video track, a video track of
-#                                          unknown resolution, or a broken symlink or
-#                                          symlink loop (stderr)
+#                                          unknown resolution, or a symlink whose target
+#                                          cannot be reached (stderr)
 # Messages from probing a file are printed as "note: <file>: <message>". Control characters
 # in names (e.g. a newline) are printed as "?".
 #
@@ -270,7 +271,14 @@ while IFS= read -r -d '' f; do
   rel="${f#"$SRC"/}"
   rel="${rel//[[:cntrl:]]/?}"   # keeps one line per file, even for a newline in a name
   if [[ -L "$f" && ! -e "$f" ]]; then
-    echo "FAIL  $rel  (broken symlink or symlink loop)" >&2
+    # C.UTF-8 (or C as fallback) keeps stat's message English, so the cause can be matched.
+    err="$(LC_ALL=C.UTF-8 stat -L -c '' -- "$f" 2>&1 >/dev/null)" || true
+    case "$err" in
+      *": No such file or directory") reason="broken symlink" ;;
+      *": Too many levels of symbolic links") reason="symlink loop" ;;
+      *) reason="symlink target not reachable: ${err##*: }" ;;
+    esac
+    echo "FAIL  $rel  (${reason//[[:cntrl:]]/?})" >&2
     checked=$((checked + 1))
     failed=$((failed + 1))
     continue

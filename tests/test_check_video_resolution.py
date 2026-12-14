@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import fcntl
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -9,6 +10,8 @@ import pytest
 SCRIPT: Path = Path(__file__).resolve().parent.parent / "check_video_resolution.sh"
 TOOLS: bool = all(shutil.which(t) for t in ("ffmpeg", "ffprobe", "jq", "flock"))
 needs_tools = pytest.mark.skipif(not TOOLS, reason="ffmpeg/ffprobe/jq/flock not installed")
+# root ignores directory permissions, so tests that revoke them cannot fail as root.
+needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permissions")
 
 
 def make_video(path: Path, size: str) -> None:
@@ -107,10 +110,31 @@ def test_reports_broken_symlinks_and_loops(tmp_path: Path) -> None:
     result: subprocess.CompletedProcess[str] = check(tmp_path)
     assert result.returncode == 1
     assert fail_lines(result) == [
-        f"FAIL  {name}  (broken symlink or symlink loop)"
-        for name in ("broken.mkv", "loop1.mkv", "loop2.mkv")
+        "FAIL  broken.mkv  (broken symlink)",
+        "FAIL  loop1.mkv  (symlink loop)",
+        "FAIL  loop2.mkv  (symlink loop)",
     ]
     assert "failed:                  3" in result.stdout
+
+
+@needs_tools
+@needs_non_root
+def test_reports_unreachable_symlink_target(tmp_path: Path) -> None:
+    locked: Path = tmp_path / "locked"
+    locked.mkdir()
+    make_video(locked / "x.mkv", "640x480")
+    library: Path = tmp_path / "lib"
+    library.mkdir()
+    (library / "via_locked.mkv").symlink_to("../locked/x.mkv")
+    locked.chmod(0o600)
+    try:
+        result: subprocess.CompletedProcess[str] = check(library)
+    finally:
+        locked.chmod(0o700)
+    assert result.returncode == 1
+    assert fail_lines(result) == [
+        "FAIL  via_locked.mkv  (symlink target not reachable: Permission denied)"
+    ]
 
 
 @needs_tools
