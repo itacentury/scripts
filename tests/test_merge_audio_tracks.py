@@ -352,6 +352,33 @@ def test_measure_offset_ts_late_start(
 
 
 @needs_tools
+def test_ts_wrap_main_skipped(tmp_path: Path) -> None:
+    """A main TS wrapping 8 s in is skipped with its reason, not by the sanity check."""
+    src: Path = tmp_path / "src"
+    src.mkdir()
+    plain: Path = tmp_path / "plain.mkv"
+    make_video(plain, size="640x360")
+    wrapping: Path = src / "M - English.ts"
+    ffmpeg("-i", str(plain), "-map", "0", "-c", "copy", "-output_ts_offset", "95434", str(wrapping))
+    make_video(src / "M - Deutsch.mkv")
+    shifted: Path = tmp_path / "M - English.ts"
+    ffmpeg("-i", str(plain), "-map", "0", "-c", "copy", "-output_ts_offset", "10", str(shifted))
+    assert m.MediaFile(wrapping).ts_wraps
+    assert not m.MediaFile(shifted).ts_wraps
+
+    out: Path = tmp_path / "out"
+    r: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, str(SCRIPT), str(src), "-o", str(out), "--no-log"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "MPEG-TS timestamps wrap around in 'M - English.ts'" in r.stdout
+    assert not (out / "M.mkv").exists()
+
+
+@needs_tools
 def test_mp4_partner_keeps_audio_delay(tmp_path: Path) -> None:
     src: Path = tmp_path / "src"
     src.mkdir()
@@ -570,6 +597,7 @@ def fake_media(  # noqa: PLR0913 - one knob per MediaFile property the tests var
     f.delay_error = None
     f.offset = 0.0
     f.video_mux_start = 0.0
+    f.ts_wraps = False
     f.video_start = 0.0
     f.seek_shift = 0.0
     f.duration = duration
@@ -716,16 +744,19 @@ def test_process_folder_groups_and_hints(
     assert "Pilot" not in capsys.readouterr().out
 
 
-def run_group(
+def run_group(  # noqa: PLR0913 - one knob per fake property the tests vary
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     files: dict[str, list[str | None]],
     args: m.Args,
     durations: dict[str, float] | None = None,
+    *,
+    wrapping: frozenset[str] = frozenset(),
 ) -> m.Report:
     """
     Runs process_group on fake files (name -> audio track languages), the first the largest.
-    durations replaces the default duration of the files named in it.
+    durations replaces the default duration of the files named in it; the files named in
+    wrapping are MPEG-TS with a timestamp wraparound.
     """
     fakes: dict[Path, m.MediaFile] = {}
     for i, (name, audio_langs) in enumerate(files.items()):
@@ -733,6 +764,7 @@ def run_group(
         path.write_bytes(b"x")
         duration: float = (durations or {}).get(name, 100.0)
         fakes[path] = fake_media(path, audio_langs, width=640 if i == 0 else 320, duration=duration)
+        fakes[path].ts_wraps = name in wrapping
     monkeypatch.setattr(m, "MediaFile", fakes.__getitem__)
     report: m.Report = []
     m.process_group("E", list(fakes), tmp_path / "out" / "E.mkv", args, report)
@@ -773,6 +805,22 @@ def test_process_group_rejects_unreadable_partner_duration(
         ("E", "without Français", "duration unreadable"),
         ("E", "mergeable", "English + Deutsch"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("wrapping", "expected"),
+    [
+        ("E - German.mkv", ("E", "skipped", "MPEG-TS timestamps wrap around in 'E - German.mkv'")),
+        ("E - English.mkv", ("E", "mergeable", "English + Deutsch")),  # partner: merges fine
+    ],
+)
+def test_process_group_ts_wrap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrapping: str, expected: tuple[str, str, str]
+) -> None:
+    report: m.Report = run_group(
+        tmp_path, monkeypatch, PAIR, make_args(), wrapping=frozenset({wrapping})
+    )
+    assert report == [expected]
 
 
 def test_process_group_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -39,6 +39,8 @@ Steps for each episode/movie:
      Tracks not taken are listed, those in other languages (e.g. rus) with their tag. Every
      partner track keeps its start relative to its own video (an MP4 delay, the leading audio
      of a DVB capture), whatever the container; the result is checked for it.
+     If the video would come from an MPEG-TS whose timestamps wrap around (at 2^33/90 kHz,
+     about 26.5 h), the episode/movie is skipped.
   5. Audio order: the --default-lang track (default eng) first and marked as default, then the
      others
 The original files are never modified. A partial result (<name>.mkv.part) left behind by a
@@ -130,6 +132,7 @@ TOOL_ENV: dict[str, str] = {**os.environ, "LC_ALL": "C.UTF-8"}
 PROGRESS_LINE: re.Pattern[str] = re.compile(r"Progress: (\d+)%")  # mkvmerge, English via TOOL_ENV
 MIN_FFMPEG: tuple[int, int] = (5, 1)  # decode_frames uses -fps_mode, added in ffmpeg 5.1
 FFMPEG_VERSION: re.Pattern[str] = re.compile(r"ffmpeg version n?(\d+)\.(\d+)")
+TS_WRAP: float = 2**33 / 90000  # s; MPEG-TS timestamps are 33 bit at 90 kHz and wrap here
 
 # Canonical ISO 639-2 code -> spellings that appear as file suffixes or track tags.
 # 2-letter codes are accepted in tags, options and region-coded suffixes only (see split_name).
@@ -351,6 +354,7 @@ class MediaFile:
     audio_starts: dict[int, float]  # audio track ID -> its start minus the video start (s)
     audio_mux_starts: dict[int, float]  # audio track ID -> its start when muxed without video
     video_mux_start: float  # where mkvmerge puts the video when this file is the main one
+    ts_wraps: bool  # MPEG-TS timestamps wrap around: video_mux_start does not hold
     delay_error: str | None  # why audio_starts could not be read
     video_start: float  # timestamp of the video's first frame (s)
     seek_shift: float  # video start minus container start: -ss counts from the latter
@@ -447,6 +451,10 @@ class MediaFile:
         # its video (-D) starts at 0. ffprobe's format name is used: mkvmerge's container type
         # string differs by version.
         origin: float = float(ff.get("format", {}).get("start_time") or 0)
+        # ffprobe unwraps a wraparound (a negative start, or an end past TS_WRAP), mkvmerge
+        # keeps the raw timestamps: the origin does not hold, and process_group skips such a
+        # main file.
+        self.ts_wraps = "mpegts" in formats and (origin < 0 or origin + self.duration > TS_WRAP)
         if "mpegts" not in formats:
             origin = 0.0
         v_start: float = float(v.get("start_time") or 0)
@@ -1136,6 +1144,11 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         return
     main: MediaFile = pick_main(readable)
     print(f"  video from: {main.path.name} ({video_text(main)}), audio ID {main.track}")
+    if main.ts_wraps:
+        reason = f"MPEG-TS timestamps wrap around in '{main.path.name}'"
+        print(f"  ✗ {reason}")
+        report.append((name, "skipped", reason))
+        return
     exists: bool = target.exists()
     if exists and not args.overwrite:
         print(f"  - {target.name} already exists (use --overwrite to replace)")
