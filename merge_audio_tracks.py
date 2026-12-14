@@ -30,6 +30,8 @@ Steps for each episode/movie:
      of each file's own language. Extra tracks are taken only for known languages no file is
      named with; their language comes from the track tag, and the best one across all files
      wins: most channels, then the better codec (lossless > DTS/E-AC-3 > AC-3 > others).
+     If no audio track of a file is tagged, its best one by the same ranking is taken as its
+     own language, with a warning.
      Tracks not taken are listed, those in other languages (e.g. rus) with their tag. MP4/MOV
      audio that starts after its video keeps that delay.
   5. Audio order: the --default-lang track (default eng) first and marked as default, then the
@@ -452,6 +454,12 @@ class MediaFile:
                     f"audio track is tagged '{track['lang']}', file name says "
                     f"'{self.lang}' - using it anyway (only audio track)"
                 )
+        elif self.audio and all(a["lang"] is None for a in self.audio):
+            track = max(self.audio, key=audio_quality)
+            self.warnings.append(
+                f"no audio track is tagged - using the best of {len(self.audio)}: "
+                f"{describe_track(track)}"
+            )
         else:
             return None
         self.track = track["id"]

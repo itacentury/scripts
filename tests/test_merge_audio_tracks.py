@@ -712,6 +712,24 @@ def test_audio_quality(codec: str, channels: int, quality: tuple[int, int]) -> N
     assert m.audio_quality(audio_track(1, "eng", codec, channels)) == quality
 
 
+@pytest.mark.parametrize(
+    ("audio", "expected", "warned"),
+    [
+        # untagged 5.1 + stereo commentary: the 5.1 track
+        ([audio_track(1, None, channels=6), audio_track(2, None)], 1, True),
+        ([audio_track(1, None), audio_track(2, None, codec="AC-3")], 2, True),
+        ([audio_track(1, "fre"), audio_track(2, "jpn")], None, False),
+        ([audio_track(1, "fre"), audio_track(2, None)], None, False),
+    ],
+)
+def test_select_track(audio: list[m.AudioTrack], expected: int | None, warned: bool) -> None:
+    f: m.MediaFile = fake_media(Path("E - English.mkv"), [])
+    f.audio = audio
+    f.lang = "eng"
+    assert f.select_track() == expected
+    assert bool(f.warnings) == warned
+
+
 def planned_files(
     main_audio: list[m.AudioTrack], partner_audio: list[m.AudioTrack]
 ) -> list[m.MediaFile]:
