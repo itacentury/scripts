@@ -9,8 +9,8 @@
 # --min-height pixels high, so wide-screen films (e.g. 1920x800) count as Full HD.
 # Only the first real video track is checked; attached pictures (cover art) are ignored.
 # Checked file types: mkv mp4 m4v avi mov wmv ts m2ts webm mpg mpeg flv (any case).
-# Symlinks to video files are checked; symlinked directories are not followed and broken
-# symlinks are skipped.
+# Symlinks to video files are checked; symlinked directories are not followed, and broken
+# symlinks and symlink loops are skipped.
 # Output, one line per file, paths relative to <library_dir>:
 #   LOW   <file>  (<width>x<height>)       below the minimum (stdout)
 #   FAIL  <file>  (<reason>)               unreadable, no video track, or a video track of
@@ -221,7 +221,9 @@ checked=0; low=0; failed=0
 
 # Listed completely first, so a find error is known before the summary.
 find_ok=1
-find "$SRC" -xtype f \( \
+# -type l, not -xtype f: find (< 4.10) reports a symlink loop as an error; the loop below
+# skips links that do not resolve to a file.
+find "$SRC" \( -type f -o -type l \) \( \
        -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' -o \
        -iname '*.avi' -o -iname '*.mov' -o -iname '*.wmv' -o \
        -iname '*.ts'  -o -iname '*.m2ts' -o -iname '*.webm' -o \
@@ -229,6 +231,7 @@ find "$SRC" -xtype f \( \
      \) -print0 >"$file_list" || find_ok=0
 
 while IFS= read -r -d '' f; do
+  [[ -f "$f" ]] || continue
   rel="${f#"$SRC"/}"
   checked=$((checked + 1))
 
