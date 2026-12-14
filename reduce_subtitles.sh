@@ -199,6 +199,8 @@ interactive=0
 # All further output also goes to the log file. Set up before the lock fd 9 is opened, so
 # the logger never holds the lock. The logger ignores INT/TERM/HUP, so it still records
 # "Aborted." on Ctrl-C; sed keeps only the final state of \r progress lines.
+# The logger (finish_log, log_sink, the fd-7 lock handshake, the EXIT trap) is copied in
+# check_video_resolution.sh; keep both identical apart from the log name.
 logging=0
 finish_log() {   # <exit status>
   (( logging )) || return 0

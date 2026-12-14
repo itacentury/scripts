@@ -123,6 +123,8 @@ SRC="$(realpath "$1")"
 
 # All further output also goes to the log file. The logger ignores INT/TERM/HUP, so it
 # still records "Aborted." on Ctrl-C; sed keeps only the final state of \r progress lines.
+# The logger (finish_log, log_sink, the fd-7 lock handshake, the EXIT trap) is copied in
+# reduce_subtitles.sh; keep both identical apart from the log name.
 logging=0
 # shellcheck disable=SC2329  # invoked via trap EXIT and on_exit
 finish_log() {   # <exit status>
