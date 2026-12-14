@@ -20,7 +20,8 @@
 #   FAIL  <file>  (<reason>)               unreadable, no video track, a video track of
 #                                          unknown resolution, or a broken symlink or
 #                                          symlink loop (stderr)
-# Messages from probing a file are printed as "note: <file>: <message>".
+# Messages from probing a file are printed as "note: <file>: <message>". Control characters
+# in names (e.g. a newline) are printed as "?".
 #
 # Usage:
 #   ./check_video_resolution.sh [-W N] [-H N] [-L PATH|--no-log] <library_dir>
@@ -254,6 +255,7 @@ done <"$file_list"
 
 while IFS= read -r -d '' f; do
   rel="${f#"$SRC"/}"
+  rel="${rel//[[:cntrl:]]/?}"   # keeps one line per file, even for a newline in a name
   if [[ -L "$f" && ! -e "$f" ]]; then
     echo "FAIL  $rel  (broken symlink or symlink loop)" >&2
     checked=$((checked + 1))
@@ -271,12 +273,17 @@ while IFS= read -r -d '' f; do
   checked=$((checked + 1))
 
   # Probe into a variable first: a process substitution would hide the exit status.
-  # Its messages name no file, so they are re-printed with it.
+  # Its messages are re-printed with the relative name; the absolute path ffprobe puts in
+  # front of some of them is removed whole, as it may contain a newline.
   probe_rc=0
   resolution="$(probe_resolution "$f" 2>"$probe_err")" || probe_rc=$?
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    echo "      note: $rel: $line" >&2
-  done <"$probe_err"
+  messages="$(<"$probe_err")"
+  messages="${messages//"$f: "/}"
+  if [[ -n "$messages" ]]; then
+    while IFS= read -r line; do
+      echo "      note: $rel: $line" >&2
+    done <<< "$messages"
+  fi
   if (( probe_rc != 0 )); then
     echo "FAIL  $rel  (unreadable, probe failed)" >&2
     failed=$((failed + 1))

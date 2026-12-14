@@ -110,3 +110,14 @@ def test_reports_broken_symlinks_and_loops(tmp_path: Path) -> None:
         for name in ("broken.mkv", "loop1.mkv", "loop2.mkv")
     ]
     assert "failed:                  3" in result.stdout
+
+
+@needs_tools
+def test_keeps_one_line_per_file(tmp_path: Path) -> None:
+    (tmp_path / "new\nline.mkv").write_text("not a video\n")
+    result: subprocess.CompletedProcess[str] = check(tmp_path)
+    assert fail_lines(result) == ["FAIL  new?line.mkv  (unreadable, probe failed)"]
+    notes: list[str] = [line for line in result.stderr.splitlines() if "note:" in line]
+    assert notes
+    assert all(line.startswith("      note: new?line.mkv: ") for line in notes)
+    assert str(tmp_path) not in result.stderr
