@@ -64,6 +64,7 @@ import argparse
 import contextlib
 import io
 import json
+import math
 import os
 import re
 import shlex
@@ -94,6 +95,9 @@ SYNC_MIN_POINTS: int = 2  # usable points needed to trust the result
 START_TOLERANCE: float = 0.05  # allowed error of a partner's audio start in the result (s),
 # or one audio frame if longer and the start was cut (negative --sync)
 FRAME_SIZE: tuple[int, int] = (32, 18)
+# read_frames seeks this much earlier (s), the next margin if frames are still missing: in MPEG-TS
+# ffmpeg seeks by byte position and decodes from the next keyframe, up to a GOP after the target.
+SEEK_MARGINS: tuple[float, ...] = (3.0, 15.0, 60.0)
 
 # Audio quality tie-breaker after the channel count: substring of mkvmerge's codec name
 # (lowercase) -> rank; first match wins, so "e-ac-3" must come before "ac-3".
@@ -340,6 +344,7 @@ class MediaFile:
     audio_mux_starts: dict[int, float]  # audio track ID -> its start when muxed without video
     video_mux_start: float  # where mkvmerge puts the video when this file is the main one
     delay_error: str | None  # why audio_starts could not be read
+    video_start: float  # timestamp of the video's first frame (s)
     seek_shift: float  # video start minus container start: -ss counts from the latter
     duration: float  # of the container: counts leading or trailing streams
     video_duration: float  # span of the video stream, compared between versions
@@ -384,9 +389,8 @@ class MediaFile:
             if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
         ]
         v: dict[str, Any] = video[0] if video else {}
-        self.seek_shift = float(v.get("start_time") or 0) - float(
-            ff.get("format", {}).get("start_time") or 0
-        )
+        self.video_start = float(v.get("start_time") or 0)
+        self.seek_shift = self.video_start - float(ff.get("format", {}).get("start_time") or 0)
         # Matroska streams have no duration (their DURATION tag is the end with ffmpeg, the
         # span with mkvmerge); there the container's end minus the video start is used.
         self.video_duration = float(v.get("duration") or 0) or max(
@@ -654,20 +658,26 @@ def compare(main: MediaFile, other: MediaFile, tolerance: float) -> tuple[bool, 
 Frames: TypeAlias = npt.NDArray[np.float32]
 
 
-def read_frames(f: MediaFile, start: float, length: float, fps: Fraction) -> Frames:
+def decode_frames(f: MediaFile, position: float, skip: int, count: int, fps: Fraction) -> Frames:
     """
-    Decodes tiny grayscale frames on the given fps grid, each z-normalized (black -> 0).
-    start counts from the video stream's start.
+    Tiny grayscale frames on the fps grid from position (s, counted from the video stream's
+    start), each z-normalized (black -> 0), without the first skip grid frames, at most count
+    of them. Fewer come back if decoding starts late.
     """
     w: int
     h: int
     w, h = FRAME_SIZE
-    # -ss before -i seeks frame-accurately when decoding, counted from the container's start
-    # (the earliest stream, e.g. AAC audio with priming); V skips attached cover pictures.
+    # -ss before -i counts from the container's start (the earliest stream, e.g. AAC audio with
+    # priming). -copyts keeps the file's timestamps: without it, ffmpeg counts MPEG-TS from the
+    # start of the selected stream instead of the seek point. The first setpts puts the fps
+    # grid (time base 1/fps) at position; the second keeps the rawvideo output from padding
+    # up to the first frame left by trim. V skips attached cover pictures.
     cmd: list[str] = [
-        "ffmpeg", "-v", "error", "-nostdin",
-        "-ss", f"{start + f.seek_shift:.3f}", "-i", str(f.path), "-t", f"{length:.3f}",
-        "-map", "0:V:0", "-vf", f"fps={fps.numerator}/{fps.denominator},scale={w}:{h},format=gray",
+        "ffmpeg", "-v", "error", "-nostdin", "-copyts",
+        "-ss", f"{position + f.seek_shift:.6f}", "-i", str(f.path), "-map", "0:V:0",
+        "-vf", f"setpts=PTS-{f.video_start + position:.6f}/TB,"
+        f"fps={fps.numerator}/{fps.denominator},trim=start_pts={skip}:end_pts={skip + count},"
+        f"setpts=PTS-STARTPTS,scale={w}:{h},format=gray",
         "-f", "rawvideo", "-",
     ]  # fmt: skip
     r: subprocess.CompletedProcess[bytes] = subprocess.run(
@@ -680,6 +690,28 @@ def read_frames(f: MediaFile, start: float, length: float, fps: Fraction) -> Fra
     frames -= frames.mean(axis=1, keepdims=True)
     std: Frames = frames.std(axis=1, keepdims=True)
     return np.divide(frames, std, out=np.zeros_like(frames), where=std > 1)
+
+
+def read_frames(f: MediaFile, start: float, length: float, fps: Fraction) -> Frames:
+    """
+    Decodes length seconds from start (counted from the video stream's start) with
+    decode_frames, seeking earlier until no frame is missing. Raises RuntimeError if ffmpeg
+    fails or cannot decode from start.
+    """
+    count: int = math.ceil(round(length * fps, 6))
+    # Frames in the last half second are not required: the video duration can be a bit off.
+    # A window reaching that far cannot tell a late decoding start, but the first margin covers
+    # usual keyframe distances.
+    needed: int = min(count, max(int((f.video_duration - 0.5 - start) * fps), 0))
+    # Whole frames, so the grid keeps start's phase; not before the container's start, where
+    # ffmpeg returns no frames from some MPEG-TS
+    to_file_start: int = max(math.floor((start + f.seek_shift) * fps), 0)
+    for margin in SEEK_MARGINS:
+        skip: int = min(round(margin * fps), to_file_start)
+        frames: Frames = decode_frames(f, start - skip / float(fps), skip, count, fps)
+        if len(frames) >= needed or skip == to_file_start:
+            return frames
+    raise RuntimeError(f"cannot decode from {start:.3f} s: keyframes too far apart")
 
 
 def match_clip(clip: Frames, window: Frames) -> int | None:

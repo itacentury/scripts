@@ -292,6 +292,25 @@ def test_measure_offset_in_sync_23976(tmp_path: Path, partner_ext: str) -> None:
 
 
 @needs_tools
+@pytest.mark.parametrize("ts_is_main", [True, False])
+@pytest.mark.parametrize("ts_offset", [None, 10.0])
+def test_measure_offset_ts_late_start(
+    tmp_path: Path, ts_is_main: bool, ts_offset: float | None
+) -> None:
+    """A TS whose timestamps start late (DVB) is in sync with the same content in MKV."""
+    mkv: Path = tmp_path / "M - Deutsch.mkv"
+    ts: Path = tmp_path / "M - English.ts"
+    make_video(mkv, audio_lead=0.5)
+    shift: list[str] = [] if ts_offset is None else ["-output_ts_offset", str(ts_offset)]
+    ffmpeg("-i", str(mkv), "-map", "0", "-c", "copy", *shift, str(ts))
+    assert min(stream_starts(ts)) > 1.0  # ffmpeg's TS muxer starts late even without an offset
+    main, other = (ts, mkv) if ts_is_main else (mkv, ts)
+    ok, offset, info = m.measure_offset(m.MediaFile(main), m.MediaFile(other))
+    assert ok, info
+    assert offset == 0.0, info
+
+
+@needs_tools
 def test_mp4_partner_keeps_audio_delay(tmp_path: Path) -> None:
     src: Path = tmp_path / "src"
     src.mkdir()
@@ -452,6 +471,7 @@ def fake_media(  # noqa: PLR0913 - one knob per MediaFile property the tests var
     f.delay_error = None
     f.offset = 0.0
     f.video_mux_start = 0.0
+    f.video_start = 0.0
     f.seek_shift = 0.0
     f.duration = duration
     f.video_duration = duration
