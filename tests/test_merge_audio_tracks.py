@@ -459,6 +459,7 @@ def fake_media(  # noqa: PLR0913 - one knob per MediaFile property the tests var
     f.height = width * 9 // 16
     f.video_codec = codec
     f.video_bitrate = bitrate
+    f.other_bitrate = 0.0
     f.fps = fps
     f.rates = [fps]
     f.video_ids = [0]
@@ -527,13 +528,20 @@ def test_pick_main_longer_at_equal_quality(tmp_path: Path, extra: float, longer_
     assert (m.pick_main([better, longer]) is longer) == longer_wins
 
 
-def test_pick_main_without_video_bitrate_uses_size(tmp_path: Path) -> None:
-    """One file lacks the video bitrate: both are compared by size / duration."""
+@pytest.mark.parametrize(("large_audio", "large_wins"), [(0.0, True), (100.0, False)])
+def test_pick_main_without_video_bitrate_uses_size(
+    tmp_path: Path, large_audio: float, large_wins: bool
+) -> None:
+    """
+    One file lacks the video bitrate: both are compared by size / duration (80 and 160 bit/s)
+    minus the known bitrates of their other streams.
+    """
     (tmp_path / "M - German.mkv").write_bytes(b"x" * 1000)
     (tmp_path / "M - English.mkv").write_bytes(b"x" * 2000)
     small: m.MediaFile = fake_media(tmp_path / "M - German.mkv", ["ger"], bitrate=50e6)
     large: m.MediaFile = fake_media(tmp_path / "M - English.mkv", ["eng"], bitrate=None)
-    assert m.pick_main([small, large]) is large
+    large.other_bitrate = large_audio
+    assert (m.pick_main([small, large]) is large) == large_wins
 
 
 def test_leading_stream_neither_longer_nor_different_cut(tmp_path: Path) -> None:

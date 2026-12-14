@@ -27,8 +27,10 @@ Steps for each episode/movie:
   4. Video from the file with the highest resolution; at equal resolution the best video
      bitrate weighted by codec (HEVC/VP9 count more than H.264, AV1 less: no hardware
      decoding on the server); among about equal ones (within 15 %) the longer version, so an
-     extra intro stays and the other audio is delayed instead of cut. Plus the audio track
-     of each file's own language. Extra tracks are taken only for known languages no file is
+     extra intro stays and the other audio is delayed instead of cut. If a file states no
+     video bitrate, all are compared by file size minus the known audio and subtitle
+     bitrates; audio of unknown bitrate then counts as video. Plus the audio track of each
+     file's own language. Extra tracks are taken only for known languages no file is
      named with; their language comes from the track tag, and the best one across all files
      wins: most channels, then the better codec (lossless > DTS/E-AC-3 > AC-3 > others).
      If no audio track of a file is tagged, its best one by the same ranking is taken as its
@@ -345,6 +347,7 @@ class MediaFile:
     height: int
     video_codec: str  # ffprobe codec_name, '' if unknown
     video_bitrate: float | None  # bit/s of the video stream, None if the file does not say
+    other_bitrate: float  # known bit/s of all other streams (audio, subtitles)
     fps: Fraction | None  # used to sample frames
     rates: list[Fraction]  # average and base frame rate, compared between versions
     video_ids: list[int]
@@ -393,6 +396,11 @@ class MediaFile:
         self.height = v.get("height", 0)
         self.video_codec = str(v.get("codec_name") or "")
         self.video_bitrate = stream_bitrate(v)
+        self.other_bitrate = sum(
+            stream_bitrate(s) or 0.0
+            for s in ff.get("streams", [])
+            if s.get("codec_type") != "video"
+        )
         # r_frame_rate is the timebase-like base rate: for VFR or soft-telecined video it can
         # be a multiple of the real rate. The average is closer to what is shown.
         avg: Fraction | None = parse_rate(v.get("avg_frame_rate"))
@@ -577,7 +585,9 @@ def plan_tracks(files: list[MediaFile]) -> tuple[list[OutputTrack], list[str]]:
 def video_scores(files: list[MediaFile]) -> dict[MediaFile, float]:
     """
     Quality score per file: video bitrate times VIDEO_CODEC_FACTORS. If any file lacks the
-    video bitrate, all use the total rate (size / duration): mixed rates are not comparable.
+    video bitrate, all use the total rate (size / duration) minus the known rates of the other
+    streams: mixed rates are not comparable. A stream without a known rate (e.g. lossless audio
+    in an MKV without statistics tags) then still counts as video.
     """
     use_video: bool = all(f.video_bitrate for f in files)
     scores: dict[MediaFile, float] = {}
@@ -586,7 +596,8 @@ def video_scores(files: list[MediaFile]) -> dict[MediaFile, float]:
         if use_video:
             rate = f.video_bitrate or 0.0
         else:
-            rate = f.path.stat().st_size * 8 / f.duration if f.duration else 0.0
+            total: float = f.path.stat().st_size * 8 / f.duration if f.duration else 0.0
+            rate = max(total - f.other_bitrate, 0.0)
         scores[f] = rate * VIDEO_CODEC_FACTORS.get(f.video_codec, 1.0)
     return scores
 
@@ -596,6 +607,7 @@ def pick_main(group: list[MediaFile]) -> MediaFile:
     The file whose video goes into the result: most pixels, then the best video_scores();
     among scores within QUALITY_MARGIN the longer version (beyond MAIN_LONGER_MARGIN), so an
     extra intro stays in the picture and the other audio is delayed instead of cut.
+    Without video bitrates the scores can favour a file for its bigger audio (see video_scores).
     """
     most_pixels: int = max(f.pixels for f in group)
     candidates: list[MediaFile] = [f for f in group if f.pixels == most_pixels]
