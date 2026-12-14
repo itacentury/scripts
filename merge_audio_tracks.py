@@ -674,14 +674,16 @@ def decode_frames(f: MediaFile, position: float, skip: int, count: int, fps: Fra
     # priming). -copyts keeps the file's timestamps: without it, ffmpeg counts MPEG-TS from the
     # start of the selected stream instead of the seek point. The first setpts puts the fps
     # grid (time base 1/fps) at position; the second keeps the rawvideo output from padding
-    # up to the first frame left by trim. V skips attached cover pictures.
+    # up to the first frame left by trim. V skips attached cover pictures. passthrough: the fps
+    # filter already made the grid; ffmpeg >= 7's output frame-rate sync would otherwise
+    # duplicate frames (3 s at 23.976 fps gave 74 instead of 72), so clip and window drift.
     cmd: list[str] = [
         "ffmpeg", "-v", "error", "-nostdin", "-copyts",
         "-ss", f"{position + f.seek_shift:.6f}", "-i", str(f.path), "-map", "0:V:0",
         "-vf", f"setpts=PTS-{f.video_start + position:.6f}/TB,"
         f"fps={fps.numerator}/{fps.denominator},trim=start_pts={skip}:end_pts={skip + count},"
         f"setpts=PTS-STARTPTS,scale={w}:{h},format=gray",
-        "-f", "rawvideo", "-",
+        "-fps_mode", "passthrough", "-f", "rawvideo", "-",
     ]  # fmt: skip
     r: subprocess.CompletedProcess[bytes] = subprocess.run(
         cmd, check=False, capture_output=True, env=TOOL_ENV
