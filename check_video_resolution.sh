@@ -84,8 +84,8 @@ Usage: $0 [-W N] [-H N] [-v] [-L PATH|--no-log] <library_dir>
   Lists videos whose long side is below --min-width AND short side below --min-height,
   each with a tolerance of $CROP_TOLERANCE% for cropped borders. The larger value always
   applies to the long side, so -W 1080 -H 1920 equals -W 1920 -H 1080.
-  -W, --min-width N     minimum long side in pixels (default 1920)
-  -H, --min-height N    minimum short side in pixels (default 1080)
+  -W, --min-width N     minimum long side in pixels (default 1920, at most 999999)
+  -H, --min-height N    minimum short side in pixels (default 1080, at most 999999)
   -v, --verbose         print probe messages for every file, not only for failed ones
   -L, --log-file PATH   also write all output to PATH (appended); default:
                         logs/check_video_resolution_<date>_<time>_<pid>.log next to this
