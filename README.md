@@ -16,6 +16,8 @@ The full usage documentation (options, edge cases) is in each script's header an
    sudo apt install ffmpeg mkvtoolnix jq
    ```
 
+   `merge_audio_tracks.py` needs ffmpeg >= 5.1 (`ffmpeg -version`). Debian >= 12 and Ubuntu >= 24.04 ship that; Ubuntu 22.04 ships 4.4, so there install a newer ffmpeg, e.g. a static build from <https://johnvansickle.com/ffmpeg/> in your `PATH`. `reduce_subtitles.sh` works with older versions.
+
    `jq` is only needed by `reduce_subtitles.sh`, which also needs bash >= 4.4, GNU coreutils/sed and `flock` (util-linux); these are preinstalled on Debian/Ubuntu.
 
 2. Install [uv](https://docs.astral.sh/uv/) for your user (it is not in apt; no root needed, installs to `~/.local/bin`):

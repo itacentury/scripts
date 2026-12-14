@@ -47,7 +47,7 @@ Do not run two instances on the same output folder at once: a run cannot tell an
 .part file from a stale one, removes it, and the other run then fails with an error.
 
 Requires: uv (runs this script and fetches Python >= 3.11 and numpy itself; not in apt, see
-          https://docs.astral.sh/uv/), ffmpeg/ffprobe, mkvmerge (mkvtoolnix).
+          https://docs.astral.sh/uv/), ffmpeg/ffprobe >= 5.1, mkvmerge (mkvtoolnix).
           See README.md for setup.
 
 Examples:
@@ -128,6 +128,8 @@ MAIN_LONGER_MARGIN: float = 1.0  # s; among equal ones a longer version (extra i
 # locale (e.g. C/POSIX) it cannot open non-ASCII paths and truncates its JSON.
 TOOL_ENV: dict[str, str] = {**os.environ, "LC_ALL": "C.UTF-8"}
 PROGRESS_LINE: re.Pattern[str] = re.compile(r"Progress: (\d+)%")  # mkvmerge, English via TOOL_ENV
+MIN_FFMPEG: tuple[int, int] = (5, 1)  # decode_frames uses -fps_mode, added in ffmpeg 5.1
+FFMPEG_VERSION: re.Pattern[str] = re.compile(r"ffmpeg version n?(\d+)\.(\d+)")
 
 # Canonical ISO 639-2 code -> spellings that appear as file suffixes or track tags.
 # 2-letter codes are accepted in tags, options and region-coded suffixes only (see split_name).
@@ -688,6 +690,7 @@ def decode_frames(f: MediaFile, position: float, skip: int, count: int, fps: Fra
     # up to the first frame left by trim. V skips attached cover pictures. passthrough: the fps
     # filter already made the grid; ffmpeg >= 7's output frame-rate sync would otherwise
     # duplicate frames (3 s at 23.976 fps gave 74 instead of 72), so clip and window drift.
+    # -fps_mode needs ffmpeg >= 5.1 (MIN_FFMPEG); its predecessor -vsync is gone in FFmpeg master.
     cmd: list[str] = [
         "ffmpeg", "-v", "error", "-nostdin", "-copyts",
         "-ss", f"{position + f.seek_shift:.6f}", "-i", str(f.path), "-map", "0:V:0",
@@ -1378,6 +1381,15 @@ def has_own_videos(folder: Path) -> bool:
         return True
 
 
+def ffmpeg_version(text: str) -> tuple[int, int] | None:
+    """Returns (major, minor) from ``ffmpeg -version`` output, None if it names no release."""
+    # Git builds report e.g. "N-112345-gabcdef" and are newer than any release.
+    match: re.Match[str] | None = FFMPEG_VERSION.match(text)
+    if not match:
+        return None
+    return int(match[1]), int(match[2])
+
+
 def run(args: Args) -> None:
     """Validates the options and processes the source folder (and subfolders with -r)."""
     for prog in ("ffprobe", "ffmpeg", "mkvmerge"):
@@ -1387,6 +1399,13 @@ def run(args: Args) -> None:
                 "(e.g. sudo dnf install ffmpeg-free mkvtoolnix, "
                 "or sudo apt install ffmpeg mkvtoolnix)"
             )
+    version: tuple[int, int] | None = ffmpeg_version(run_tool(["ffmpeg", "-version"]).stdout)
+    if version and version < MIN_FFMPEG:
+        sys.exit(
+            f"ffmpeg {version[0]}.{version[1]} is too old - need >= "
+            f"{MIN_FFMPEG[0]}.{MIN_FFMPEG[1]} (Ubuntu 22.04 ships 4.4: use Ubuntu >= 24.04, "
+            "Debian >= 12 or a static build, see README.md)"
+        )
     for opt in ("no_suffix_lang", "default_lang"):
         value: str | None = getattr(args, opt)
         if value:

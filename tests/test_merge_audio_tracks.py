@@ -56,6 +56,21 @@ def test_normalize_lang(text: str | None, expected: str | None) -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023", (6, 1)),
+        ("ffmpeg version 4.4.2-0ubuntu0.22.04.1 Copyright", (4, 4)),
+        ("ffmpeg version n7.0.2 Copyright", (7, 0)),
+        ("ffmpeg version 9.0.2 Copyright", (9, 0)),
+        ("ffmpeg version N-112345-gabcdef Copyright", None),
+        ("", None),
+    ],
+)
+def test_ffmpeg_version(text: str, expected: tuple[int, int] | None) -> None:
+    assert m.ffmpeg_version(text) == expected
+
+
+@pytest.mark.parametrize(
     ("properties", "expected"),
     [
         ({"language": "rus", "language_ietf": "ru"}, "rus"),
