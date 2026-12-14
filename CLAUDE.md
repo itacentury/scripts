@@ -74,7 +74,10 @@ report. The integration tests build short synthetic media with ffmpeg (`FPS`, `L
 at the top of the test module).
 
 `tests/test_check_video_resolution.py` runs the bash script on a temporary library of tiny
-ffmpeg videos (its own `needs_tools`: ffmpeg/ffprobe/jq/flock). `tests/test_shell_logger.py`
+ffmpeg videos (its own `needs_tools`: ffmpeg/ffprobe/jq/flock). Its tests that revoke
+permissions (unreachable symlink target, find failure, unwritable log folder) also carry
+`needs_non_root` and are skipped when pytest runs as root, as in many containers — so a green
+root run can hide the same kind of failures CI reports. `tests/test_shell_logger.py`
 needs no tools and checks that the logger blocks between the `# >>> shared logger` /
 `# <<< shared logger` markers are identical in both bash scripts.
 
