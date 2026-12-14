@@ -37,7 +37,7 @@ uv run shellcheck *.sh       # lint the bash script (shellcheck-py is a dev depe
 uv run pytest                # tests
 ```
 
-Running the tools (both support a dry run; check `--help`):
+Running the tools (the two that modify files support a dry run; check `--help`):
 
 ```bash
 ./merge_audio_tracks.py "<folder>" [-r] [--no-suffix-lang ger] [--dry-run]
