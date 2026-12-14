@@ -179,3 +179,78 @@ def test_pruning_keeps_logs_in_use(tmp_path: Path) -> None:
     assert not old[1].exists()
     assert all(log.exists() for log in old[2:])
     assert len(list(logs.glob("*.log"))) == 31  # 30 kept + the held one
+
+
+@needs_tools
+@needs_non_root
+def test_reports_find_failure(tmp_path: Path) -> None:
+    make_video(tmp_path / "ok.mkv", "1920x1080")
+    locked: Path = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o000)
+    try:
+        result: subprocess.CompletedProcess[str] = check(tmp_path)
+    finally:
+        locked.chmod(0o700)
+    assert result.returncode == 1
+    assert fail_lines(result) == [
+        "FAIL  (find could not read the whole library; files there were not checked)"
+    ]
+    assert "checked:                 1" in result.stdout
+
+
+@needs_tools
+def test_log_file_appends_without_pruning(tmp_path: Path) -> None:
+    library: Path = tmp_path / "lib"
+    library.mkdir()
+    make_video(library / "sd.mkv", "640x480")
+    logs: Path = tmp_path / "logs"
+    logs.mkdir()
+    others: list[Path] = [
+        logs / f"check_video_resolution_2000-01-01_00-00-{i:02}_1.log" for i in range(31)
+    ]
+    for other in others:
+        other.write_text("old\n")
+    log: Path = logs / "mine.log"
+    log.write_text("previous\n")
+    result: subprocess.CompletedProcess[str] = run(library, "-L", str(log))
+    assert result.returncode == 0, result.stderr
+    content: str = log.read_text()
+    assert content.startswith("previous\n")
+    assert "LOW   sd.mkv  (640x480)" in content
+    assert all(other.exists() for other in others)
+
+
+@needs_tools
+@needs_non_root
+def test_unwritable_default_log_folder_is_a_warning(tmp_path: Path) -> None:
+    script: Path = tmp_path / "bin" / SCRIPT.name
+    script.parent.mkdir()
+    shutil.copy2(SCRIPT, script)
+    library: Path = tmp_path / "lib"
+    library.mkdir()
+    make_video(library / "sd.mkv", "640x480")
+    script.parent.chmod(0o555)
+    try:
+        result: subprocess.CompletedProcess[str] = run(library, script=script)
+    finally:
+        script.parent.chmod(0o755)
+    assert result.returncode == 0, result.stderr
+    assert "Warning: cannot write log file" in result.stderr
+    assert low_lines(result) == ["LOW   sd.mkv  (640x480)"]
+    assert not (script.parent / "logs").exists()
+
+
+@needs_tools
+def test_lists_video_outside_library_once(tmp_path: Path) -> None:
+    outside: Path = tmp_path / "outside"
+    outside.mkdir()
+    make_video(outside / "x.mkv", "640x480")
+    library: Path = tmp_path / "lib"
+    library.mkdir()
+    (library / "a.mkv").symlink_to("../outside/x.mkv")
+    (library / "b.mkv").symlink_to("../outside/x.mkv")
+    result: subprocess.CompletedProcess[str] = check(library)
+    assert result.returncode == 0, result.stderr
+    assert low_lines(result) == ["LOW   a.mkv  (640x480)"]
+    assert "checked:                 1" in result.stdout
