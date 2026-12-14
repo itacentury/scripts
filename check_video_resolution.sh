@@ -21,8 +21,9 @@
 # Output, one line per file, paths relative to <library_dir>:
 #   LOW   <file>  (<width>x<height>)       below the minimum (stdout)
 #   FAIL  <file>  (<reason>)               unreadable, no video track, a video track of
-#                                          unknown resolution, or a symlink whose target
-#                                          cannot be reached (stderr)
+#                                          unknown resolution, a symlink whose target
+#                                          cannot be reached, or a file that vanished
+#                                          during the scan (stderr)
 # Messages from probing a file are printed as "note: <file>: <message>" (stderr) before its
 # FAIL line; with -v also for files that were read fine (e.g. a missing chapter track).
 # Control characters in names (e.g. a newline) are printed as "?".
@@ -273,7 +274,7 @@ sort -z -o "$file_list" -- "$file_list"
 declare -A owner=() id_of=()
 while IFS= read -r -d '' f; do
   [[ -L "$f" ]] && continue
-  id="$(stat -c '%d:%i' -- "$f")" || continue
+  id="$(stat -c '%d:%i' -- "$f" 2>/dev/null)" || continue   # reported in the next pass
   id_of["$f"]="$id"
   [[ -n "${owner[$id]+x}" ]] || owner["$id"]="$f"
 done <"$file_list"
@@ -296,12 +297,25 @@ while IFS= read -r -d '' f; do
     failed=$((failed + 1))
     continue
   fi
-  [[ -f "$f" ]] || continue
   if [[ -L "$f" ]]; then
-    id="$(stat -L -c '%d:%i' -- "$f" 2>/dev/null)" || continue
+    [[ -f "$f" ]] || continue   # a link to a directory or other non-file
+    id="$(stat -L -c '%d:%i' -- "$f" 2>/dev/null)" || id=""
+  elif [[ -f "$f" ]]; then
+    id="${id_of[$f]-}"          # empty if the first pass could not stat it
+  else
+    id=""
+  fi
+  # Removed or replaced since find listed it, e.g. while the library is reorganised.
+  if [[ -z "$id" ]]; then
+    echo "FAIL  $rel  (vanished during scan)" >&2
+    checked=$((checked + 1))
+    failed=$((failed + 1))
+    continue
+  fi
+  if [[ -L "$f" ]]; then
     [[ -z "${owner[$id]+x}" ]] || continue
     owner["$id"]="$f"
-  elif [[ -n "${id_of[$f]+x}" && "${owner[${id_of[$f]}]}" != "$f" ]]; then
+  elif [[ "${owner[$id]}" != "$f" ]]; then
     continue
   fi
   checked=$((checked + 1))

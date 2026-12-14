@@ -134,7 +134,7 @@ Single module, imported by the tests as `merge_audio_tracks`.
   `--min-height` (so swapped, portrait minimums mean the same), each with
   `CROP_TOLERANCE` percent slack, so orientation and cropped borders do not matter.
 - Exit status 1 if any file failed (unreadable, no video track, unknown resolution, unreachable
-  symlink target) or `find` could not read the whole library.
+  symlink target, vanished during the scan) or `find` could not read the whole library.
 - Shares the logger with `reduce_subtitles.sh` (marked blocks, see CI). Without a global lock,
   each run holds a shared `flock` on its own default log, and pruning deletes a log only under
   a non-blocking exclusive lock, so the log of a running scan is never removed.
