@@ -32,8 +32,9 @@ Steps for each episode/movie:
      wins: most channels, then the better codec (lossless > DTS/E-AC-3 > AC-3 > others).
      If no audio track of a file is tagged, its best one by the same ranking is taken as its
      own language, with a warning.
-     Tracks not taken are listed, those in other languages (e.g. rus) with their tag. MP4/MOV
-     audio that starts after its video keeps that delay.
+     Tracks not taken are listed, those in other languages (e.g. rus) with their tag. Every
+     partner track keeps its start relative to its own video (an MP4 delay, the leading audio
+     of a DVB capture), whatever the container; the result is checked for it.
   5. Audio order: the --default-lang track (default eng) first and marked as default, then the
      others
 The original files are never modified. A partial result (<name>.mkv.part) left behind by a
@@ -331,8 +332,10 @@ class MediaFile:
     track: int | None  # selected audio track ID (mkvmerge numbering)
     warnings: list[str]
     offset: float  # video offset measured against main (s): partner frames come this much later
-    start_delays: dict[int, float]  # audio track ID -> start after the video (MP4/MOV only)
-    delay_error: str | None  # why start_delays could not be read
+    audio_starts: dict[int, float]  # audio track ID -> its start minus the video start (s)
+    audio_mux_starts: dict[int, float]  # audio track ID -> its start when muxed without video
+    video_mux_start: float  # where mkvmerge puts the video when this file is the main one
+    delay_error: str | None  # why audio_starts could not be read
     seek_shift: float  # video start minus container start: -ss counts from the latter
     duration: float
     width: int
@@ -405,23 +408,33 @@ class MediaFile:
             if t["type"] == "audio"
         ]
 
-        # mkvmerge moves MP4/MOV audio to 0 when the video is dropped (-D), losing its delay.
-        # ffprobe's format name is used: mkvmerge's container type string differs by version.
-        self.start_delays = {}
-        if "mov" in str(ff.get("format", {}).get("format_name", "")).split(","):
-            v_start: float = float(v.get("start_time") or 0)
-            ff_audio: list[dict[str, Any]] = [
-                s for s in ff.get("streams", []) if s.get("codec_type") == "audio"
-            ]
-            delays: list[float] = [float(s.get("start_time") or 0) - v_start for s in ff_audio]
-            if len(ff_audio) == len(self.audio):
-                for a, d in zip(self.audio, delays, strict=True):
-                    self.start_delays[a["id"]] = d
-            elif any(abs(d) >= 0.001 for d in delays):  # without a delay nothing is lost
+        # Where mkvmerge puts the tracks: Matroska and AVI keep their timestamps, MPEG TS counts
+        # from its earliest stream (of all, selected or not), and MP4/MOV audio muxed without
+        # its video (-D) starts at 0. ffprobe's format name is used: mkvmerge's container type
+        # string differs by version.
+        formats: list[str] = str(ff.get("format", {}).get("format_name", "")).split(",")
+        origin: float = float(ff.get("format", {}).get("start_time") or 0)
+        if "mpegts" not in formats:
+            origin = 0.0
+        v_start: float = float(v.get("start_time") or 0)
+        self.video_mux_start = v_start - origin
+        self.audio_starts = {}
+        self.audio_mux_starts = {}
+        ff_audio: list[dict[str, Any]] = [
+            s for s in ff.get("streams", []) if s.get("codec_type") == "audio"
+        ]
+        starts: list[float] = [float(s.get("start_time") or 0) for s in ff_audio]
+        if len(ff_audio) != len(self.audio):
+            if any(abs(start - v_start) >= 0.001 for start in starts):  # else nothing is lost
                 self.delay_error = (
-                    f"audio start delay not readable (ffprobe lists {len(ff_audio)}, mkvmerge "
-                    f"{len(self.audio)} audio tracks) - a delayed track stays out of sync"
+                    f"audio start not readable (ffprobe lists {len(ff_audio)}, mkvmerge "
+                    f"{len(self.audio)} audio tracks) - a track not starting with the video "
+                    "stays out of sync"
                 )
+            starts = [v_start] * len(self.audio)
+        for a, start in zip(self.audio, starts, strict=True):
+            self.audio_starts[a["id"]] = start - v_start
+            self.audio_mux_starts[a["id"]] = 0.0 if "mov" in formats else start - origin
 
     @property
     def pixels(self) -> int:
@@ -475,12 +488,21 @@ class OutputTrack:
     track_id: int
     lang: str
     sync_ms: int  # mkvmerge --sync delay (partners only)
+    start: float  # expected start in the result relative to its video (partners only)
 
 
-def track_sync_ms(f: MediaFile, track_id: int) -> int:
-    """--sync delay (ms) of a partner's track: its start delay minus the video offset."""
-    # Partner frames come `offset` later, so its audio must start that much earlier.
-    return round((f.start_delays.get(track_id, 0) - f.offset) * 1000)
+def partner_start(f: MediaFile, track_id: int) -> float:
+    """
+    Where a partner's track must start relative to main's video: its start relative to its own
+    video, minus the video offset (partner frames come that much later).
+    """
+    return f.audio_starts[track_id] - f.offset
+
+
+def track_sync_ms(main: MediaFile, f: MediaFile, track_id: int) -> int:
+    """--sync delay (ms) moving a partner's track from where mkvmerge puts it to partner_start."""
+    shift: float = main.video_mux_start - f.audio_mux_starts[track_id]
+    return round((partner_start(f, track_id) + shift) * 1000)
 
 
 def describe_track(a: AudioTrack) -> str:
@@ -536,8 +558,12 @@ def plan_tracks(
                     f"{best_file.path.name} {describe_track(best)} is better"
                 )
         from_main: bool = best_file is files[0]
-        sync_ms: int = 0 if from_main else track_sync_ms(best_file, best["id"])
-        tracks.append(OutputTrack(best_file, from_main, best["id"], lang, sync_ms))
+        sync_ms: int = 0
+        start: float = 0.0
+        if not from_main:
+            sync_ms = track_sync_ms(files[0], best_file, best["id"])
+            start = partner_start(best_file, best["id"])
+        tracks.append(OutputTrack(best_file, from_main, best["id"], lang, sync_ms, start))
     return tracks, notes
 
 
@@ -749,8 +775,8 @@ def first_packet_duration(path: Path, audio_index: int) -> float:
 
 def check_starts(part: Path, ordered: list[OutputTrack]) -> str | None:
     """
-    MP4/MOV partners: their start delay must end up in the result exactly once, whatever
-    mkvmerge does with it when the video is dropped. Returns what is wrong, if anything.
+    Partner tracks must start where OutputTrack.start says, whatever mkvmerge does with their
+    timestamps when the video is dropped. Returns what is wrong, if anything.
     The result must have one audio track per entry in ordered, in that order.
     """
     streams: list[dict[str, Any]] = run_json(
@@ -764,17 +790,18 @@ def check_starts(part: Path, ordered: list[OutputTrack]) -> str | None:
     starts: list[float] = [
         float(s.get("start_time") or 0) - v_start for s in streams if s.get("codec_type") == "audio"
     ]
-    # A negative --sync drops whole packets, so the first one left may start up to one
-    # codec frame late: ~25 ms for AAC or AC-3, but ~90 ms for FLAC or ALAC. The frame length
-    # is read from the partner file: mkvmerge laces FLAC and ALAC, and ffprobe then reports no
-    # packet durations in the result.
+    # A track meant to start before the result's start (timestamp 0) loses whole packets, so
+    # the first one left may start up to one codec frame late: ~25 ms for AAC or AC-3, but
+    # ~90 ms for FLAC or ALAC. The frame length is read from the partner file: mkvmerge laces
+    # FLAC and ALAC, and ffprobe then reports no packet durations in the result.
     for t, start in zip(ordered, starts, strict=True):
-        expected: float = max(t.sync_ms, 0) / 1000
-        if t.from_main or not t.file.start_delays or abs(start - expected) <= START_TOLERANCE:
+        cut: bool = v_start + t.start < 0
+        expected: float = 0.0 - v_start if cut else t.start  # 0.0 - : never -0.000 in messages
+        if t.from_main or abs(start - expected) <= START_TOLERANCE:
             continue
-        # ffprobe lists the audio tracks in mkvmerge's order, as start_delays relies on too
+        # ffprobe lists the audio tracks in mkvmerge's order, as audio_starts relies on too
         index: int = next(n for n, a in enumerate(t.file.audio) if a["id"] == t.track_id)
-        if t.sync_ms >= 0 or not 0 <= start - expected <= first_packet_duration(t.file.path, index):
+        if not cut or not 0 <= start - expected <= first_packet_duration(t.file.path, index):
             return f"{lang_name(t.lang)} starts at {start:.3f} s, expected {expected:.3f} s"
     return None
 

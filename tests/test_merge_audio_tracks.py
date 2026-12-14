@@ -385,6 +385,39 @@ def test_partner_extra_track_kept_in_sync(tmp_path: Path) -> None:
     assert french == pytest.approx(fre_start - video_start, abs=0.002)
 
 
+@needs_tools
+@pytest.mark.parametrize(
+    ("main_ext", "partner_ext", "main_lead", "partner_lead"),
+    [
+        # MKV keeps its timestamps: English must start 0.3 s before main's video, at 0.2 s
+        (".mkv", ".mkv", 0.5, 0.3),
+        # TS counts from its earliest stream, the leading audio: German starts with the video
+        (".ts", ".mkv", 0.5, 0.0),
+    ],
+)
+def test_partner_start_relative_to_video(
+    tmp_path: Path, main_ext: str, partner_ext: str, main_lead: float, partner_lead: float
+) -> None:
+    """A partner's audio keeps its start relative to its own video, whatever the container."""
+    src: Path = tmp_path / "src"
+    src.mkdir()
+    make_video(src / f"M - Deutsch{main_ext}", size="640x360", audio_lead=main_lead)
+    make_video(src / f"M - English{partner_ext}", audio_lead=partner_lead)
+
+    out: Path = tmp_path / "out"
+    r: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, str(SCRIPT), str(src), "-o", str(out), "--no-log"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (out / "M.mkv").exists(), r.stdout + r.stderr
+    video, english, german = stream_starts(out / "M.mkv")
+    assert english - video == pytest.approx(-partner_lead, abs=m.START_TOLERANCE)
+    assert german - video == pytest.approx(-main_lead, abs=m.START_TOLERANCE)
+
+
 # Tests below need no external tools: MediaFile is replaced by fakes.
 
 
@@ -407,7 +440,7 @@ def fake_media(  # noqa: PLR0913 - one knob per MediaFile property the tests var
     f.warnings = []
     f.delay_error = None
     f.offset = 0.0
-    f.start_delays = {}
+    f.video_mux_start = 0.0
     f.seek_shift = 0.0
     f.duration = duration
     f.width = width
@@ -417,11 +450,21 @@ def fake_media(  # noqa: PLR0913 - one knob per MediaFile property the tests var
     f.fps = fps
     f.rates = [fps]
     f.video_ids = [0]
-    f.audio = [
-        {"id": i + 1, "codec": "AAC", "channels": 2, "lang": lang, "tag": lang}
-        for i, lang in enumerate(audio_langs)
-    ]
+    set_audio(
+        f,
+        [
+            {"id": i + 1, "codec": "AAC", "channels": 2, "lang": lang, "tag": lang}
+            for i, lang in enumerate(audio_langs)
+        ],
+    )
     return f
+
+
+def set_audio(f: m.MediaFile, audio: list[m.AudioTrack]) -> None:
+    """Gives f these audio tracks, each starting with the video at 0."""
+    f.audio = audio
+    f.audio_starts = {a["id"]: 0.0 for a in audio}
+    f.audio_mux_starts = {a["id"]: 0.0 for a in audio}
 
 
 @pytest.mark.parametrize(
@@ -655,33 +698,39 @@ def test_compare(fps: Fraction, duration: float, tolerance: float, ok: bool, tex
 
 
 @pytest.mark.parametrize(
-    ("sync_ms", "start", "expected"),
+    ("video", "planned", "audio", "expected"),
     [
-        (0, 0.02, None),
-        (0, 0.3, "English starts at 0.300 s, expected 0.000 s"),
-        (200, 0.2, None),
-        (-100, 0.08, None),  # a negative sync may start up to one packet late
-        (-100, 0.12, "English starts at 0.120 s, expected 0.000 s"),
+        (0.0, 0.0, 0.02, None),
+        (0.0, 0.0, 0.3, "English starts at 0.300 s, expected 0.000 s"),
+        (0.0, 0.2, 0.2, None),
+        (0.0, -0.1, 0.08, None),  # cut at the result's start: up to one packet late
+        (0.0, -0.1, 0.12, "English starts at 0.120 s, expected 0.000 s"),
+        (0.5, -0.3, 0.2, None),  # before main's video, but not cut
+        (0.526, 0.0, 0.0, "English starts at -0.526 s, expected 0.000 s"),  # TS main
     ],
 )
 def test_check_starts(
-    monkeypatch: pytest.MonkeyPatch, sync_ms: int, start: float, expected: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    video: float,
+    planned: float,
+    audio: float,
+    expected: str | None,
 ) -> None:
+    """video and audio are the start times in the result, planned is OutputTrack.start."""
     main: m.MediaFile = fake_media(Path("M - German.mkv"), ["ger"])
-    partner: m.MediaFile = fake_media(Path("M - English.mp4"), ["eng"])
+    partner: m.MediaFile = fake_media(Path("M - English.mkv"), ["eng"])
     partner.lang = "eng"
     partner.track = 1
-    partner.start_delays = {1: 0.0}
     streams: list[dict[str, str]] = [
-        {"codec_type": "video", "start_time": "0.000"},
-        {"codec_type": "audio", "start_time": "0.000"},
-        {"codec_type": "audio", "start_time": f"{start:.3f}"},
+        {"codec_type": "video", "start_time": f"{video:.3f}"},
+        {"codec_type": "audio", "start_time": f"{video:.3f}"},
+        {"codec_type": "audio", "start_time": f"{audio:.3f}"},
     ]
     monkeypatch.setattr(m, "run_json", lambda cmd: {"streams": streams})
     monkeypatch.setattr(m, "first_packet_duration", lambda path, index: 0.093)
     ordered: list[m.OutputTrack] = [
-        m.OutputTrack(main, True, 1, "ger", 0),
-        m.OutputTrack(partner, False, 1, "eng", sync_ms),
+        m.OutputTrack(main, True, 1, "ger", 0, 0.0),
+        m.OutputTrack(partner, False, 1, "eng", round(planned * 1000), planned),
     ]
     assert m.check_starts(Path("result.mkv"), ordered) == expected
 
@@ -737,7 +786,7 @@ def planned_files(
     files: list[m.MediaFile] = []
     for name, audio in (("E - English.mkv", main_audio), ("E - German.mkv", partner_audio)):
         f: m.MediaFile = fake_media(Path(name), [])
-        f.audio = audio
+        set_audio(f, audio)
         f.detect_lang(None)
         f.select_track()
         files.append(f)
@@ -819,15 +868,35 @@ def test_plan_tracks(
         assert notes[0].startswith(note)
 
 
-def test_plan_tracks_partner_sync() -> None:
-    """Every partner track gets its own start delay minus the partner's video offset."""
+@pytest.mark.parametrize(
+    ("main_video", "mux_starts", "syncs"),
+    [
+        (0.0, (0.0, 0.0), (400, 200)),  # MP4/MOV partner: its audio is muxed at 0
+        (0.0, (0.5, 0.3), (-100, -100)),  # MKV partner with video at 0: only the offset
+        (0.6, (0.5, 0.3), (500, 500)),  # the same with main's video muxed at 0.6 (TS)
+    ],
+)
+def test_plan_tracks_partner_sync(
+    main_video: float, mux_starts: tuple[float, float], syncs: tuple[int, int]
+) -> None:
+    """
+    Every partner track starts at its own start minus the partner's video offset, relative to
+    main's video; --sync moves it there from where mkvmerge puts it.
+    """
     main, partner = planned_files(
         [audio_track(1, "eng")], [audio_track(1, "ger"), audio_track(2, "fre")]
     )
+    main.video_mux_start = main_video
     partner.offset = 0.1
-    partner.start_delays = {1: 0.5, 2: 0.3}
+    partner.audio_starts = {1: 0.5, 2: 0.3}
+    partner.audio_mux_starts = {1: mux_starts[0], 2: mux_starts[1]}
     tracks, _ = m.plan_tracks([main, partner])
-    assert [(t.lang, t.sync_ms) for t in tracks] == [("eng", 0), ("ger", 400), ("fre", 200)]
+    assert [(t.lang, t.start) for t in tracks] == [
+        ("eng", 0.0),
+        ("ger", pytest.approx(0.4)),
+        ("fre", pytest.approx(0.2)),
+    ]
+    assert [t.sync_ms for t in tracks] == [0, *syncs]
 
 
 def test_plan_tracks_rejected_language_not_from_tag() -> None:
