@@ -11,6 +11,7 @@ BLOCK: re.Pattern[str] = re.compile(
 
 
 def shared_blocks(script: str) -> list[str]:
+    """Return the shared logger blocks of *script*, in order."""
     return BLOCK.findall((ROOT / script).read_text())
 
 

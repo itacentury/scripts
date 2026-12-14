@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+"""Runs check_video_resolution.sh on temporary libraries of tiny ffmpeg videos."""
+
 import fcntl
 import os
 import shutil
@@ -15,6 +17,7 @@ needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores perm
 
 
 def make_video(path: Path, size: str) -> None:
+    """Write a short FFV1 video of the given ``WxH`` size to *path*."""
     subprocess.run(
         ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=s={size}:d=0.2",
          "-c:v", "ffv1", str(path)],
@@ -23,20 +26,24 @@ def make_video(path: Path, size: str) -> None:
 
 
 def run(library: Path, *args: str, script: Path = SCRIPT) -> subprocess.CompletedProcess[str]:
+    """Run *script* on *library* with *args* and capture its output."""
     return subprocess.run(
         [str(script), *args, str(library)], capture_output=True, text=True, check=False
     )
 
 
 def check(library: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run with ``--no-log``, so tests never write into the repo's ``logs/``."""
     return run(library, "--no-log", *args)
 
 
 def low_lines(result: subprocess.CompletedProcess[str]) -> list[str]:
+    """Return the ``LOW`` lines of stdout."""
     return [line for line in result.stdout.splitlines() if line.startswith("LOW")]
 
 
 def fail_lines(result: subprocess.CompletedProcess[str]) -> list[str]:
+    """Return the ``FAIL`` lines of stderr."""
     return [line for line in result.stderr.splitlines() if line.startswith("FAIL")]
 
 
