@@ -637,6 +637,9 @@ def video_text(f: MediaFile) -> str:
 
 def compare(main: MediaFile, other: MediaFile, tolerance: float) -> tuple[bool, str]:
     """Checks that other matches main in frame rate and duration; returns (ok, reason)."""
+    # The frame check and the duration comparison need it; without, both run on nonsense.
+    if not other.duration or not other.video_duration:
+        return False, "duration unreadable"
     if not main.fps or not other.fps:
         return False, "frame rate not readable"
     if not any(abs(float(a) - float(b)) <= 0.01 for a in main.rates for b in other.rates):
@@ -1067,13 +1070,6 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
         print(f"  ✗ {reason}")
         report.append((name, "skipped", reason))
         return
-    # The frame check and the sanity check need them; without, both run on nonsense.
-    no_duration: list[MediaFile] = [f for f in group if not f.duration or not f.video_duration]
-    if no_duration:
-        reason = f"duration of '{no_duration[0].path.name}' unreadable"
-        print(f"  ✗ {reason}")
-        report.append((name, "skipped", reason))
-        return
     unknown: list[MediaFile] = [f for f in group if not f.lang]
     if unknown:
         reason = (
@@ -1100,6 +1096,11 @@ def process_group(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline per 
             print(f"  ⚠ {f.path.name}: {w}")
 
     main: MediaFile = pick_main(group)
+    if not main.duration or not main.video_duration:  # a partner's is checked by compare()
+        reason = f"duration of '{main.path.name}' unreadable"
+        print(f"  ✗ {reason}")
+        report.append((name, "skipped", reason))
+        return
     print(f"  video from: {main.path.name} ({video_text(main)}), audio ID {main.track}")
     exists: bool = target.exists()
     if exists and not args.overwrite:

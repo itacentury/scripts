@@ -654,13 +654,24 @@ def run_group(
 PAIR: dict[str, list[str | None]] = {"E - German.mkv": ["ger"], "E - English.mkv": ["eng"]}
 
 
-@pytest.mark.parametrize("name", ["E - German.mkv", "E - English.mkv"])
-def test_process_group_skips_unreadable_duration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+def test_process_group_skips_unreadable_main_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Main or partner without a duration: no bogus sync points or "different cut"."""
-    report: m.Report = run_group(tmp_path, monkeypatch, PAIR, make_args(), {name: 0.0})
-    assert report == [("E", "skipped", f"duration of '{name}' unreadable")]
+    """Main without a duration: no bogus sync points or "different cut"."""
+    report: m.Report = run_group(tmp_path, monkeypatch, PAIR, make_args(), {"E - German.mkv": 0.0})
+    assert report == [("E", "skipped", "duration of 'E - German.mkv' unreadable")]
+
+
+def test_process_group_rejects_unreadable_partner_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A partner without a duration is left out; the other partners are still merged."""
+    files: dict[str, list[str | None]] = {**PAIR, "E - French.avi": ["fre"]}
+    report: m.Report = run_group(tmp_path, monkeypatch, files, make_args(), {"E - French.avi": 0.0})
+    assert report == [
+        ("E", "without Français", "duration unreadable"),
+        ("E", "mergeable", "English + Deutsch"),
+    ]
 
 
 def test_process_group_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -766,6 +777,7 @@ def test_process_group_skips(
         (Fraction(FPS), 100.5, 1.0, True, "duration difference +0.50 s"),
         (Fraction(FPS), 101.5, 1.0, False, "duration differs by +1.5 s"),
         (Fraction(FPS), 100.0, 0.0, True, "duration difference +0.00 s"),
+        (Fraction(FPS), 0.0, 1.0, False, "duration unreadable"),
         (Fraction(24), 100.0, 1.0, False, "frame rate 24 instead of 25"),
         # PAL: 24 fps sped up to 25 fps runs 24/25 as long
         (Fraction(24), 104.1667, 1.0, False, "25 - probably PAL speedup"),
