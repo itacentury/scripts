@@ -17,7 +17,7 @@ The full usage documentation (options, edge cases) is in each script's header an
    sudo apt install ffmpeg mkvtoolnix jq
    ```
 
-   `merge_audio_tracks.py` needs ffmpeg >= 5.1 (`ffmpeg -version`). Debian >= 12 and Ubuntu >= 24.04 ship that; Ubuntu 22.04 ships 4.4, so there install a newer ffmpeg, e.g. a static build from <https://johnvansickle.com/ffmpeg/> in your `PATH`. `reduce_subtitles.sh` works with older versions.
+   `merge_audio_tracks.py` needs ffmpeg >= 5.1 (`ffmpeg -version`). Debian >= 12 and Ubuntu >= 24.04 ship that; Ubuntu 22.04 ships 4.4, so there install a newer ffmpeg, e.g. a static build from <https://johnvansickle.com/ffmpeg/> in your `PATH`. `reduce_subtitles.sh` and `check_video_resolution.sh` work with older versions.
 
    `jq` is only needed by `reduce_subtitles.sh` and `check_video_resolution.sh`, which also need bash >= 4.4, GNU coreutils/sed/findutils and `flock` (util-linux); these are preinstalled on Debian/Ubuntu.
 

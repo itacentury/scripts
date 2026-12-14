@@ -61,8 +61,8 @@ type-checked.
 `.github/workflows/ci.yml` has two jobs that must pass:
 
 - `lint`: `ruff check`, `ruff format --check`, `mypy`, `shellcheck *.sh`.
-- `test`: `pytest` on a matrix of `ubuntu-24.04` and `ubuntu-latest` with ffmpeg and
-  mkvtoolnix installed. mkvmerge output differs between versions (24.04 ships an older v82),
+- `test`: `pytest` on a matrix of `ubuntu-24.04` and `ubuntu-latest` with ffmpeg,
+  mkvtoolnix and jq installed. mkvmerge output differs between versions (24.04 ships an older v82),
   so changes to how mkvmerge output is parsed or verified must hold on both.
 
 Tests that need the external tools are decorated with `needs_tools` (a `skipif` alias, not a
@@ -70,6 +70,11 @@ registered marker, so `pytest -m` cannot select them) and are skipped locally wh
 ffmpeg/ffprobe/mkvmerge are missing — a green local run can therefore hide failures CI will
 report. The integration tests build short synthetic media with ffmpeg (`FPS`, `LENGTH`
 at the top of the test module).
+
+`tests/test_check_video_resolution.py` runs the bash script on a temporary library of tiny
+ffmpeg videos (its own `needs_tools`: ffmpeg/ffprobe/jq/flock). `tests/test_shell_logger.py`
+needs no tools and checks that the logger blocks between the `# >>> shared logger` /
+`# <<< shared logger` markers are identical in both bash scripts.
 
 ## Architecture — `merge_audio_tracks.py`
 
@@ -109,6 +114,22 @@ Single module, imported by the tests as `merge_audio_tracks`.
   Stale temp files from an aborted run are removed on the next run.
 - Files with other hard links are skipped unless `-H`; a global `flock` lock file prevents
   concurrent runs; cleanup happens in the `EXIT` trap.
+
+## Architecture — `check_video_resolution.sh`
+
+- Lists candidates with one `find` (files and symlinks by extension), sorted, before probing,
+  so a `find` error is known before the summary.
+- Deduplicates by `device:inode` in two passes: regular files first (a hard-linked video is
+  listed under the first path in sort order), then symlinks to videos not yet listed. Broken
+  symlinks and loops are reported as `FAIL`.
+- `probe_resolution` reads the first non-picture video track (`V:0`). A video is `LOW` if its
+  long side is below `--min-width` and its short side below `--min-height`, each with
+  `CROP_TOLERANCE` percent slack, so orientation and cropped borders do not matter.
+- Exit status 1 if any file failed (unreadable, no video track, unknown resolution, broken
+  link) or `find` could not read the whole library.
+- Shares the logger with `reduce_subtitles.sh` (marked blocks, see CI). Without a global lock,
+  each run holds a shared `flock` on its own default log, and pruning deletes a log only under
+  a non-blocking exclusive lock, so the log of a running scan is never removed.
 
 ## Repository notes
 
