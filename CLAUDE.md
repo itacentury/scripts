@@ -124,7 +124,8 @@ Single module, imported by the tests as `merge_audio_tracks`.
   whose target cannot be reached is a `FAIL`; the reason, from `stat -L`'s message under
   C.UTF-8, tells a broken link and a loop from other errors such as no permission.
 - `probe_resolution` reads the first non-picture video track (`V:0`). A video is `LOW` if its
-  long side is below `--min-width` and its short side below `--min-height`, each with
+  long side is below the larger and its short side below the smaller of `--min-width` and
+  `--min-height` (so swapped, portrait minimums mean the same), each with
   `CROP_TOLERANCE` percent slack, so orientation and cropped borders do not matter.
 - Exit status 1 if any file failed (unreadable, no video track, unknown resolution, unreachable
   symlink target) or `find` could not read the whole library.

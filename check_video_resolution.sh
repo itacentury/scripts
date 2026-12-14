@@ -8,6 +8,8 @@
 # A video counts as large enough if its long side is at least --min-width pixels OR its
 # short side at least --min-height pixels, so wide-screen films (e.g. 1920x800) count as
 # Full HD, and portrait videos (e.g. 720x1280) are judged like their landscape equivalent.
+# The larger of the two minimums always applies to the long side, so -W 1080 -H 1920 means
+# the same as -W 1920 -H 1080.
 # Both minimums allow CROP_TOLERANCE percent less, so encodes with borders cropped on both
 # axes (e.g. 1904x800) still count.
 # Only the first real video track is checked; attached pictures (cover art) are ignored.
@@ -28,8 +30,8 @@
 #   ./check_video_resolution.sh [-W N] [-H N] [-L PATH|--no-log] <library_dir>
 #
 # Options:
-#   -W, --min-width N     minimum width in pixels (default 1920, at most 999999)
-#   -H, --min-height N    minimum height in pixels (default 1080, at most 999999)
+#   -W, --min-width N     minimum long side in pixels (default 1920, at most 999999)
+#   -H, --min-height N    minimum short side in pixels (default 1080, at most 999999)
 #   -L, --log-file PATH   also write all output to PATH (appended)
 #                         default: logs/check_video_resolution_<date>_<time>_<pid>.log
 #                         next to this script (the newest LOG_KEEP logs are kept, see -h;
@@ -76,9 +78,10 @@ usage() {
   cat <<EOF
 Usage: $0 [-W N] [-H N] [-L PATH|--no-log] <library_dir>
   Lists videos whose long side is below --min-width AND short side below --min-height,
-  each with a tolerance of $CROP_TOLERANCE% for cropped borders.
-  -W, --min-width N     minimum width in pixels (default 1920)
-  -H, --min-height N    minimum height in pixels (default 1080)
+  each with a tolerance of $CROP_TOLERANCE% for cropped borders. The larger value always
+  applies to the long side, so -W 1080 -H 1920 equals -W 1920 -H 1080.
+  -W, --min-width N     minimum long side in pixels (default 1920)
+  -H, --min-height N    minimum short side in pixels (default 1080)
   -L, --log-file PATH   also write all output to PATH (appended); default:
                         logs/check_video_resolution_<date>_<time>_<pid>.log next to this
                         script (newest $LOG_KEEP logs kept; not writable = warning, no log);
@@ -116,6 +119,9 @@ done
   || { echo "Error: --min-width needs a positive integer up to 999999." >&2; exit 1; }
 [[ "$MIN_HEIGHT" =~ ^[1-9][0-9]{0,5}$ ]] \
   || { echo "Error: --min-height needs a positive integer up to 999999." >&2; exit 1; }
+# Ordered like the video's sides, so portrait minimums (-W 1080 -H 1920) work too.
+MIN_LONG=$(( MIN_WIDTH > MIN_HEIGHT ? MIN_WIDTH : MIN_HEIGHT ))
+MIN_SHORT=$(( MIN_WIDTH > MIN_HEIGHT ? MIN_HEIGHT : MIN_WIDTH ))
 
 if [[ $# -ne 1 ]]; then
   usage >&2
@@ -240,7 +246,7 @@ probe_resolution() {
   jq -r '.streams[0] // empty | "\(.width // 0) \(.height // 0)"' <<< "$json"
 }
 
-echo "Minimum resolution: ${MIN_WIDTH}x${MIN_HEIGHT} (long OR short side is enough, ${CROP_TOLERANCE}% tolerance)"
+echo "Minimum resolution: ${MIN_LONG}x${MIN_SHORT} (long OR short side is enough, ${CROP_TOLERANCE}% tolerance)"
 
 checked=0; low=0; failed=0
 
@@ -325,8 +331,8 @@ while IFS= read -r -d '' f; do
 
   long=$(( width > height ? width : height ))
   short=$(( width > height ? height : width ))
-  (( long * 100 < MIN_WIDTH * (100 - CROP_TOLERANCE)
-     && short * 100 < MIN_HEIGHT * (100 - CROP_TOLERANCE) )) || continue
+  (( long * 100 < MIN_LONG * (100 - CROP_TOLERANCE)
+     && short * 100 < MIN_SHORT * (100 - CROP_TOLERANCE) )) || continue
   echo "LOW   $rel  (${width}x${height})"
   low=$((low + 1))
 done <"$file_list"

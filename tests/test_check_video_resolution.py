@@ -69,6 +69,14 @@ def test_custom_minimum(tmp_path: Path) -> None:
 
 
 @needs_tools
+def test_swapped_minimum_means_the_same(tmp_path: Path) -> None:
+    make_video(tmp_path / "hd.mkv", "1280x720")
+    result: subprocess.CompletedProcess[str] = check(tmp_path, "-W", "1080", "-H", "1920")
+    assert "Minimum resolution: 1920x1080" in result.stdout
+    assert low_lines(result) == ["LOW   hd.mkv  (1280x720)"]
+
+
+@needs_tools
 def test_lists_linked_video_once(tmp_path: Path) -> None:
     make_video(tmp_path / "a.mkv", "640x480")
     (tmp_path / "b.mkv").hardlink_to(tmp_path / "a.mkv")
