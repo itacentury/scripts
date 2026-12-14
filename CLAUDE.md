@@ -126,8 +126,9 @@ Single module, imported by the tests as `merge_audio_tracks`.
   so a `find` error is known before the summary.
 - Deduplicates by `device:inode` in two passes: regular files first (a hard-linked video is
   listed under the first path in sort order), then symlinks to videos not yet listed. A symlink
-  whose target cannot be reached is a `FAIL`; the reason, from `stat -L`'s message under
-  C.UTF-8, tells a broken link and a loop from other errors such as no permission.
+  whose target cannot be reached is a `FAIL`; the reason, from `stat -L`'s message under the
+  C locale with `LANGUAGE` cleared (glibc < 2.39 translates under C.UTF-8 if it is set),
+  tells a broken link and a loop from other errors such as no permission.
 - `probe_resolution` reads the first non-picture video track (`V:0`). A video is `LOW` if its
   long side is below the larger and its short side below the smaller of `--min-width` and
   `--min-height` (so swapped, portrait minimums mean the same), each with

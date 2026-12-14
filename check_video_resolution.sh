@@ -282,8 +282,10 @@ while IFS= read -r -d '' f; do
   rel="${f#"$SRC"/}"
   rel="${rel//[[:cntrl:]]/?}"   # keeps one line per file, even for a newline in a name
   if [[ -L "$f" && ! -e "$f" ]]; then
-    # C.UTF-8 (or C as fallback) keeps stat's message English, so the cause can be matched.
-    err="$(LC_ALL=C.UTF-8 stat -L -c '' -- "$f" 2>&1 >/dev/null)" || true
+    # Plain C keeps stat's message English, so the cause can be matched: glibc < 2.39 still
+    # honours LANGUAGE under C.UTF-8. Only the suffix is matched, so the name's encoding
+    # does not matter.
+    err="$(LANGUAGE='' LC_ALL=C stat -L -c '' -- "$f" 2>&1 >/dev/null)" || true
     case "$err" in
       *": No such file or directory") reason="broken symlink" ;;
       *": Too many levels of symbolic links") reason="symlink loop" ;;
